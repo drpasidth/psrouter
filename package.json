@@ -1,0 +1,29 @@
+{
+  "name": "psrouter",
+  "version": "1.0.0",
+  "description": "OpenRouter-alike LLM reverse proxy",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "customers": "node scripts/list-customers.js",
+    "dev": "nodemon server.js",
+    "test": "node --test test/server.test.js test/pricing.test.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "axios": "^1.7.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "helmet": "^7.1.0",
+    "morgan": "^1.10.0",
+    "pino": "^8.21.0",
+    "pino-pretty": "^11.2.2",
+    "uuid": "^9.0.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.0"
+  }
+}

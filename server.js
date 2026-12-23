@@ -1,0 +1,1191 @@
+require('dotenv').config();
+
+const crypto = require('crypto');
+const path = require('path');
+const express = require('express');
+const cors = require('cors');
+const helmet = require('helmet');
+const morgan = require('morgan');
+const pino = require('pino');
+const pinoPretty = require('pino-pretty');
+const { v4: uuidv4 } = require('uuid');
+const { openStore, PLANS, currentMonth, allowanceFor, hashPassword, newSalt } = require('./src/store');
+const stripe = require('./src/stripe');
+const { loadPricing } = require('./src/pricing');
+const { createUsageTap } = require('./src/usage');
+const { envNumber, microsToUsd } = require('./src/util');
+
+// ------------------------------------------------------------
+// Logger
+// ------------------------------------------------------------
+const logger = pino(
+  { level: process.env.LOG_LEVEL || 'info' },
+  pinoPretty({ colorize: true, translateTime: 'SYS:standard' })
+);
+
+// ------------------------------------------------------------
+// Configuration
+// ------------------------------------------------------------
+const app = express();
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/+$/, '');
+const LANDING_DIR = path.join(__dirname, 'landing');
+const DATABASE_PATH = process.env.DATABASE_PATH || path.join(__dirname, 'data', 'psrouter.db');
+const PRICE_FILE = process.env.PRICE_FILE || path.join(__dirname, 'config', 'model-prices.json');
+
+// Provider configuration (upstream base URLs include the /v1 prefix)
+const PROVIDERS = {
+  openrouter: {
+    baseURL: (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/+$/, ''),
+    apiKey: (process.env.OPENROUTER_API_KEY || '').trim(),
+  },
+  openai: {
+    baseURL: (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, ''),
+    apiKey: (process.env.OPENAI_API_KEY || '').trim(),
+  },
+  huggingface: {
+    // Hugging Face Inference Providers (OpenAI-compatible router)
+    baseURL: (process.env.HUGGINGFACE_BASE_URL || 'https://router.huggingface.co/v1').replace(/\/+$/, ''),
+    apiKey: (process.env.HUGGINGFACE_API_KEY || process.env.HF_TOKEN || '').trim(),
+  },
+};
+
+const DEFAULT_PROVIDER = (process.env.DEFAULT_PROVIDER || 'huggingface').trim().toLowerCase();
+
+// Free plan (starter): every request is sent to this model on the chosen provider,
+// whatever model the customer asked for. Leave empty to allow the requested model.
+const STARTER_MODELS = {
+  openrouter: (process.env.STARTER_OPENROUTER_MODEL || '').trim(),
+  huggingface: (process.env.STARTER_HUGGINGFACE_MODEL || '').trim(),
+  openai: (process.env.STARTER_OPENAI_MODEL || '').trim(),
+};
+
+// Master key for the operator. Customers get their own keys from the database.
+const ROUTER_API_KEY = (process.env.PSROUTER_API_KEY || '').trim();
+const ALLOW_UNAUTHENTICATED = process.env.ALLOW_UNAUTHENTICATED === 'true';
+
+// Stripe (payments). Leave unset to run without billing.
+const STRIPE_SECRET_KEY = (process.env.STRIPE_SECRET_KEY || '').trim();
+const STRIPE_WEBHOOK_SECRET = (process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+const PRICE_IDS = {
+  pro: (process.env.STRIPE_PRICE_PRO || '').trim(),
+  team: (process.env.STRIPE_PRICE_TEAM || '').trim(),
+};
+
+// Response headers that must not be copied from upstream to the client.
+const SKIP_RESPONSE_HEADERS = new Set([
+  'content-encoding', // fetch already decodes the body
+  'content-length', // length may change after decoding
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'set-cookie',
+]);
+
+if (!PROVIDERS[DEFAULT_PROVIDER]) {
+  logger.fatal({ defaultProvider: DEFAULT_PROVIDER }, 'DEFAULT_PROVIDER must be one of: ' + Object.keys(PROVIDERS).join(', '));
+  process.exit(1);
+}
+
+const db = openStore(DATABASE_PATH);
+
+// ------------------------------------------------------------------
+// Superuser (admin) configuration
+// ------------------------------------------------------------------
+const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || '').trim();
+const ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
+const ADMIN_SESSION_TTL_MS = Number(process.env.ADMIN_SESSION_TTL_MS || 24 * 60 * 60 * 1000);
+
+// adminSessions: token -> { username, expiresAt }
+const adminSessions = new Map();
+const newAdminToken = () => 'psr_admin_' + crypto.randomBytes(24).toString('hex');
+
+function isAdminToken(token) {
+  if (!token) return false;
+  const session = adminSessions.get(token);
+  return !!session && session.expiresAt > Date.now();
+}
+
+function requireAdminAuth(req, res, next) {
+  const token = bearerToken(req);
+  if (!isAdminToken(token)) {
+    res.setHeader('WWW-Authenticate', 'Bearer');
+    return sendError(
+      res,
+      req,
+      401,
+      'Admin authentication required. Log in at POST /api/admin/login.',
+      'authentication_error'
+    );
+  }
+  next();
+}
+
+// ------------------------------------------------------------------
+// Customer authentication (email + password, session tokens in DB)
+// ------------------------------------------------------------------
+const CUSTOMER_SESSION_TTL_MS = Number(process.env.CUSTOMER_SESSION_TTL_MS || 24 * 60 * 60 * 1000);
+
+// customerSessions: token -> { customerId, expiresAt } (in-memory cache, backed by DB)
+const customerSessions = new Map();
+const newCustomerToken = () => 'psr_cust_' + crypto.randomBytes(24).toString('hex');
+
+function loadCustomerSessions() {
+  // Pre-load valid sessions from DB on startup
+  // (individual sessions are checked against DB on each request for simplicity)
+}
+
+function isCustomerToken(token) {
+  if (!token) return false;
+  const cached = customerSessions.get(token);
+  if (cached && cached.expiresAt > Date.now()) return cached;
+  const row = db.getCustomerSession(token);
+  if (row) {
+    customerSessions.set(token, { customerId: row.customer_id, expiresAt: row.expires_at });
+    return { customerId: row.customer_id, expiresAt: row.expires_at };
+  }
+  return false;
+}
+
+function requireCustomerAuth(req, res, next) {
+  const token = bearerToken(req);
+  const session = isCustomerToken(token);
+  if (!session) {
+    res.setHeader('WWW-Authenticate', 'Bearer');
+    return sendError(
+      res,
+      req,
+      401,
+      'Customer authentication required. Log in at POST /api/auth/login.',
+      'authentication_error'
+    );
+  }
+  const customer = db.getCustomerById(session.customerId);
+  if (!customer || customer.status !== 'active') {
+    res.setHeader('WWW-Authenticate', 'Bearer');
+    return sendError(res, req, 401, 'Customer account is not active.', 'authentication_error');
+  }
+  req.customer = customer;
+  req.customerSession = session;
+  next();
+}
+
+// ------------------------------------------------------------------
+// Cost of model usage: provider price x markup. The markup mode and value
+// are read from the admin_settings table on every request, so the
+// superuser can change them at runtime without restarting the server.
+// ------------------------------------------------------------------
+const pricing = loadPricing({
+  file: PRICE_FILE,
+  markupMode: () => db.getAdminSettings().markupMode,
+  markupValue: () => db.getAdminSettings().markupValue,
+  defaultInputPerMTok: envNumber('DEFAULT_INPUT_USD_PER_MTOK', 10),
+  defaultOutputPerMTok: envNumber('DEFAULT_OUTPUT_USD_PER_MTOK', 30),
+  surchargePerMTok: envNumber('PRICE_SURCHARGE_USD_PER_MTOK', 0),
+});
+
+// Backward-compatible default: if PRICE_MARKUP_MODE / PRICE_MARKUP_VALUE are
+// set and no admin setting exists yet, use them as the initial markup.
+const envMarkupMode = process.env.PRICE_MARKUP_MODE;
+const envMarkupValue = process.env.PRICE_MARKUP_VALUE !== undefined
+  ? envNumber('PRICE_MARKUP_VALUE', 0.3)
+  : undefined;
+if (!db.getAdminSettings().updatedAt && (envMarkupMode !== undefined || envMarkupValue !== undefined)) {
+  db.setAdminSettings(envMarkupMode || 'percentage', envMarkupValue !== undefined ? envMarkupValue : 0.3);
+}
+
+// ------------------------------------------------------------
+// Helpers
+// ------------------------------------------------------------
+function sendError(res, req, status, message, type) {
+  return res.status(status).json({
+    error: {
+      message,
+      type,
+      requestId: req.requestId,
+    },
+  });
+}
+
+function safeEqual(a, b) {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
+}
+
+function isJsonRequest(req) {
+  const ct = req.headers['content-type'] || '';
+  return ct.includes('json');
+}
+
+function bearerToken(req) {
+  const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '');
+  return match ? match[1].trim() : '';
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function normalizeEmail(value) {
+  const email = String(value || '').trim().toLowerCase();
+  return EMAIL_RE.test(email) && email.length <= 254 ? email : '';
+}
+
+// ------------------------------------------------------------
+// Middleware
+// ------------------------------------------------------------
+// Helmet's default CSP (script-src 'self') would block the inline <script> blocks
+// in landing/*.html. Disable it and set the policy explicitly below.
+app.use(helmet({ contentSecurityPolicy: false }));
+app.use(helmet.contentSecurityPolicy({
+  directives: {
+    defaultSrc: ["'self'"],
+    scriptSrc: ["'self'", "'unsafe-inline'"],
+    styleSrc: ["'self'", "'unsafe-inline'"],
+    imgSrc: ["'self'", 'data:'],
+    connectSrc: ["'self'"],
+  },
+}));
+app.use(cors());
+app.use(morgan('combined', { stream: { write: (msg) => logger.info(msg.trim()) } }));
+
+// Request ID middleware
+app.use((req, res, next) => {
+  req.requestId = uuidv4();
+  res.setHeader('X-Request-Id', req.requestId);
+  next();
+});
+
+// ------------------------------------------------------------
+// Path normalization
+// Some clients mistakenly call /v1/responses/chat/completions
+// instead of /v1/chat/completions. Normalize here.
+// ------------------------------------------------------------
+app.use((req, res, next) => {
+  if (/\/responses\/chat\/completions/.test(req.path)) {
+    const from = req.path;
+    req.url = req.url.replace(/\/responses\/chat\/completions/, '/chat/completions');
+    logger.warn({ requestId: req.requestId, from, to: req.url.split('?')[0] }, 'Normalized malformed completions path');
+  }
+  next();
+});
+
+// Stripe needs the raw body to verify signatures, so this route comes before any JSON parser.
+app.post('/webhooks/stripe', express.raw({ type: 'application/json', limit: '1mb' }), handleStripeWebhook);
+
+// JSON for the website API (/api/*). The /v1 proxy reads its own raw body.
+app.use('/api', express.json({ limit: '100kb' }));
+
+// ------------------------------------------------------------
+// Client authentication (protects /v1/*)
+// Accepts either a customer key (psr_...) or the operator key (PSROUTER_API_KEY).
+// ------------------------------------------------------------
+function requireClientAuth(req, res, next) {
+  const token = bearerToken(req);
+
+  if (token) {
+    const customer = db.findActiveCustomerByKey(token);
+    if (customer) {
+      req.customer = customer;
+      return next();
+    }
+  }
+
+  if (!ROUTER_API_KEY) {
+    if (ALLOW_UNAUTHENTICATED) return next();
+    return sendError(
+      res,
+      req,
+      503,
+      'PSROUTER_API_KEY is not set on the server. Set it in .env (or ALLOW_UNAUTHENTICATED=true for local development only).',
+      'auth_not_configured'
+    );
+  }
+
+  if (!token || !safeEqual(token, ROUTER_API_KEY)) {
+    res.setHeader('WWW-Authenticate', 'Bearer');
+    return sendError(res, req, 401, 'Invalid or missing API key. Send "Authorization: Bearer <your PSRouter API key>".', 'authentication_error');
+  }
+  next();
+}
+
+// ------------------------------------------------------------
+// Provider resolution
+// Priority: x-provider header > "<provider>:" model prefix > DEFAULT_PROVIDER
+// ------------------------------------------------------------
+function resolveProvider(req, payload) {
+  const headerValue = req.headers['x-provider'];
+  if (headerValue !== undefined) {
+    const name = String(headerValue).trim().toLowerCase();
+    if (!PROVIDERS[name]) {
+      throw new Error(`Unknown provider "${name}". Valid providers: ${Object.keys(PROVIDERS).join(', ')}`);
+    }
+    return name;
+  }
+
+  if (payload && typeof payload.model === 'string' && payload.model.includes(':')) {
+    const prefix = payload.model.split(':')[0].trim().toLowerCase();
+    if (PROVIDERS[prefix]) return prefix;
+  }
+
+  return DEFAULT_PROVIDER;
+}
+
+// ------------------------------------------------------------
+// Health check (public)
+// ------------------------------------------------------------
+app.get('/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'psrouter',
+    version: '1.0.0',
+    providers: Object.keys(PROVIDERS),
+    defaultProvider: DEFAULT_PROVIDER,
+    authRequired: !ALLOW_UNAUTHENTICATED,
+    paymentsConfigured: !!STRIPE_SECRET_KEY,
+    priceEntries: pricing.entryCount,
+  });
+});
+
+// ------------------------------------------------------------
+// Provider list (authenticated)
+// ------------------------------------------------------------
+app.get('/v1/providers', requireClientAuth, (req, res) => {
+  res.json({
+    providers: Object.entries(PROVIDERS).map(([name, cfg]) => ({
+      name,
+      baseURL: cfg.baseURL,
+      hasKey: !!cfg.apiKey,
+    })),
+    defaultProvider: DEFAULT_PROVIDER,
+  });
+});
+
+// ------------------------------------------------------------
+// Website API (public)
+// ------------------------------------------------------------
+
+// Version of the PDPA notice and service agreement the visitor accepted. Bump when the text changes.
+const CONSENT_VERSION = '2026-01';
+
+// Options for "What will you build?" on the Starter signup form. Keep in sync with landing/index.html.
+const USE_CASES = [
+  'AI chatbot or assistant',
+  'Coding tool or IDE integration',
+  'Content generation',
+  'Document or data analysis',
+  'Automation or AI agent',
+  'Web or mobile app feature',
+  'Research or testing',
+  'Other',
+];
+
+// Free Starter plan: issues a key once the visitor has given their details. The key is shown once.
+app.post('/api/signup', (req, res) => {
+  const email = normalizeEmail(req.body && req.body.email);
+  if (!email) return sendError(res, req, 400, 'A valid email address is required.', 'invalid_request_error');
+  const clean = (value, max) => String((req.body && value) || '').trim().slice(0, max);
+  const profile = {
+    username: clean(req.body && req.body.username, 32).toLowerCase(),
+    name: clean(req.body && req.body.name, 100),
+    company: clean(req.body && req.body.company, 100),
+    address: clean(req.body && req.body.address, 300),
+    taxId: clean(req.body && req.body.taxId, 50),
+    phone: clean(req.body && req.body.phone, 30),
+    useCase: clean(req.body && req.body.useCase, 100),
+  };
+  if (profile.useCase && !USE_CASES.includes(profile.useCase)) {
+    return sendError(res, req, 400, 'Please choose one option for what you will build.', 'invalid_request_error');
+  }
+  const required = {
+    username: 'user name',
+    name: 'full name',
+    company: 'company name',
+    address: 'address',
+    taxId: 'Tax ID',
+    phone: 'telephone or mobile number',
+    useCase: 'what you will build',
+  };
+  const missing = Object.keys(required).find((key) => !profile[key]);
+  if (!(req.body && req.body.pdpaAccepted === true && req.body.termsAccepted === true)) {
+    return sendError(res, req, 400, 'You must accept the PDPA Notice and the Service Agreement.', 'invalid_request_error');
+  }
+  if (missing) {
+    return sendError(res, req, 400, `Please enter your ${required[missing]}.`, 'invalid_request_error');
+  }
+  if (!/^[+()\-.\s\d]{6,30}$/.test(profile.phone) || !/\d/.test(profile.phone)) {
+    return sendError(res, req, 400, 'Please enter a valid telephone or mobile number.', 'invalid_request_error');
+  }
+  const password = String((req.body && req.body.password) || '');
+  if (!/^[a-z0-9_.-]{3,32}$/.test(profile.username)) {
+    return sendError(res, req, 400, 'User name must be 3-32 characters: letters, numbers, dot, dash or underscore.', 'invalid_request_error');
+  }
+  if (password.length < 8 || password.length > 128) {
+    return sendError(res, req, 400, 'Password must be 8 to 128 characters.', 'invalid_request_error');
+  }
+  if (db.hasUsername(profile.username)) {
+    return sendError(res, req, 409, 'This user name is already taken. Choose another.', 'conflict');
+  }
+  if (db.hasCustomerWithEmail(email, 'starter')) {
+    return sendError(res, req, 409, 'This email already has a free key. Use the key you received, or choose a paid plan.', 'conflict');
+  }
+  const passwordSalt = newSalt();
+  const passwordHash = hashPassword(password, passwordSalt);
+  db.addLead(email, 'starter', 'signup', { ...profile, consentVersion: CONSENT_VERSION });
+  const { apiKey, id } = db.createCustomer({ email, plan: 'starter', passwordHash, passwordSalt });
+  db.saveCustomerProfile(id, { ...profile, consentVersion: CONSENT_VERSION });
+  res.status(201).json({
+    apiKey,
+    baseUrl: `${PUBLIC_URL}/v1`,
+    plan: 'starter',
+    monthlyCreditUsd: microsToUsd(PLANS.starter.monthlyCreditMicros),
+    message: 'Save this key now. It will not be shown again.',
+  });
+});
+
+// Paid plans: creates a Stripe Checkout session and returns its URL.
+app.post('/api/checkout', async (req, res) => {
+  const plan = String((req.body && req.body.plan) || '').toLowerCase();
+  if (!PLANS[plan] || !PLANS[plan].paid) {
+    return sendError(res, req, 400, 'Choose a paid plan: pro or team.', 'invalid_request_error');
+  }
+  if (!STRIPE_SECRET_KEY || !PRICE_IDS[plan]) {
+    return sendError(res, req, 503, 'Payments are not configured yet.', 'payments_not_configured');
+  }
+
+  const email = normalizeEmail(req.body.email);
+  const params = {
+    mode: 'subscription',
+    'line_items[0][price]': PRICE_IDS[plan],
+    'line_items[0][quantity]': '1',
+    success_url: `${PUBLIC_URL}/success.html?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${PUBLIC_URL}/#pricing`,
+    'metadata[plan]': plan,
+    'subscription_data[metadata][plan]': plan,
+    allow_promotion_codes: 'true',
+  };
+  if (email) params.customer_email = email;
+
+  try {
+    const session = await stripe.createCheckoutSession(STRIPE_SECRET_KEY, params);
+    res.json({ url: session.url });
+  } catch (err) {
+    logger.error({ requestId: req.requestId, error: err.message }, 'Stripe checkout failed');
+    sendError(res, req, 502, 'Could not start checkout. Please try again.', 'payment_error');
+  }
+});
+
+// The success page calls this to fetch the new key. The key is returned once.
+app.get('/api/claim', (req, res) => {
+  const sessionId = String(req.query.session_id || '');
+  if (!/^cs_[A-Za-z0-9_]+$/.test(sessionId)) {
+    return sendError(res, req, 400, 'Invalid session id.', 'invalid_request_error');
+  }
+  const apiKey = db.claimPendingKey(sessionId);
+  if (!apiKey) {
+    return res.status(202).json({ status: 'pending', message: 'Payment is still being confirmed. Try again shortly.' });
+  }
+  res.json({ apiKey, message: 'Save this key now. It will not be shown again.' });
+});
+
+// Usage and remaining credit for the calling customer key.
+app.get('/api/usage', requireClientAuth, (req, res) => {
+  if (!req.customer) {
+    return sendError(res, req, 400, 'Usage is only available for customer keys.', 'invalid_request_error');
+  }
+  const u = db.getUsage(req.customer.id);
+  res.json({
+    plan: u.plan,
+    month: u.month,
+    requests: u.requests,
+    spentUsd: microsToUsd(u.spentMicros),
+    monthlyCreditUsd: microsToUsd(u.allowanceMicros),
+    remainingUsd: microsToUsd(Math.max(0, u.allowanceMicros - u.spentMicros)),
+  });
+});
+
+// ------------------------------------------------------------------
+// Customer auth API
+// ------------------------------------------------------------------
+
+// Register: create a customer account with email + password + plan.
+// Starter plan is free and immediate; pro/team require Stripe checkout.
+app.post('/api/auth/register', async (req, res) => {
+  const email = normalizeEmail(req.body && req.body.email);
+  const password = String(req.body && req.body.password || '');
+  const plan = String((req.body && req.body.plan) || 'starter').toLowerCase();
+
+  if (!email) return sendError(res, req, 400, 'A valid email address is required.', 'invalid_request_error');
+  if (!PLANS[plan]) return sendError(res, req, 400, 'Invalid plan.', 'invalid_request_error');
+  if (plan !== 'starter' && (!STRIPE_SECRET_KEY || !PRICE_IDS[plan])) {
+    return sendError(res, req, 503, 'Paid plans are not configured yet.', 'payments_not_configured');
+  }
+
+  // Check if customer already exists with this email
+  const existing = db.customerByEmail.get(email);
+  if (existing) {
+    if (existing.plan === plan && existing.status === 'active') {
+      return sendError(res, req, 409, 'An account with this email already exists. Log in instead.', 'conflict');
+    }
+  }
+
+  let passwordHash = null;
+  let passwordSalt = null;
+  if (password) {
+    passwordSalt = newSalt();
+    passwordHash = hashPassword(password, passwordSalt);
+  }
+
+  if (plan === 'starter') {
+    const { apiKey, id } = db.createCustomer({ email, plan, passwordHash, passwordSalt });
+    res.status(201).json({
+      apiKey,
+      plan: 'starter',
+      monthlyCreditUsd: microsToUsd(PLANS.starter.monthlyCreditMicros),
+      message: 'Starter account created. Save your API key; it will not be shown again.',
+    });
+    return;
+  }
+
+  // Paid plan: create Stripe checkout session
+  const params = {
+    mode: 'subscription',
+    'line_items[0][price]': PRICE_IDS[plan],
+    'line_items[0][quantity]': '1',
+    success_url: `${PUBLIC_URL}/dashboard.html?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${PUBLIC_URL}/login.html`,
+    'metadata[plan]': plan,
+    'metadata[email]': email,
+    'metadata[password_hash]': passwordHash || '',
+    'metadata[password_salt]': passwordSalt || '',
+    'subscription_data[metadata][plan]': plan,
+    allow_promotion_codes: 'true',
+  };
+  if (email) params.customer_email = email;
+
+  try {
+    const session = await stripe.createCheckoutSession(STRIPE_SECRET_KEY, params);
+    // Save pending registration data keyed by session id
+    db.savePendingRegistration(session.id, { email, plan, passwordHash, passwordSalt });
+    res.json({ url: session.url });
+  } catch (err) {
+    logger.error({ requestId: req.requestId, error: err.message }, 'Stripe checkout failed');
+    sendError(res, req, 502, 'Could not start checkout. Please try again.', 'payment_error');
+  }
+});
+
+// Login: email + password, returns a session token.
+app.post('/api/auth/login', (req, res) => {
+  // Accepts the email or the user name.
+  const identifier = String((req.body && (req.body.email || req.body.username)) || '').trim().toLowerCase();
+  const password = String(req.body && req.body.password || '');
+  if (!identifier) return sendError(res, req, 400, 'Email or user name is required.', 'invalid_request_error');
+
+  const customer = db.authenticateCustomer(identifier, password);
+  if (!customer) {
+    return sendError(res, req, 401, 'Invalid email or password.', 'authentication_error');
+  }
+  if (customer.status !== 'active') {
+    return sendError(res, req, 401, 'Account is not active.', 'authentication_error');
+  }
+
+  // Invalidate any existing sessions for this customer (single-session)
+  db.deleteCustomerSessions(customer.id);
+  const { token, expiresAt } = db.createCustomerSession(customer.id, CUSTOMER_SESSION_TTL_MS);
+  customerSessions.set(token, { customerId: customer.id, expiresAt });
+
+  res.json({
+    token,
+    expiresInMs: CUSTOMER_SESSION_TTL_MS,
+    customer: { id: customer.id, email: customer.email, plan: customer.plan },
+  });
+});
+
+// Logout: invalidate the current session.
+app.post('/api/auth/logout', requireCustomerAuth, (req, res) => {
+  const token = bearerToken(req);
+  db.deleteCustomerSession(token);
+  customerSessions.delete(token);
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------------------------
+// Customer dashboard API
+// ------------------------------------------------------------------
+
+// Get dashboard data: plan, credits, usage, API key.
+app.get('/api/dashboard', requireCustomerAuth, (req, res) => {
+  const u = db.getUsage(req.customer.id);
+  const keyPrefix = req.customer.key_prefix;
+  res.json({
+    plan: u.plan,
+    month: u.month,
+    requests: u.requests,
+    spentUsd: microsToUsd(u.spentMicros),
+    monthlyCreditUsd: microsToUsd(u.allowanceMicros),
+    remainingUsd: microsToUsd(Math.max(0, u.allowanceMicros - u.spentMicros)),
+    apiKeyPrefix: keyPrefix,
+    status: req.customer.status,
+    email: req.customer.email,
+    createdAt: req.customer.created_at,
+    account: {
+      username: req.customer.username || null,
+      fullName: req.customer.full_name || null,
+      company: req.customer.company || null,
+      address: req.customer.address || null,
+      taxId: req.customer.tax_id || null,
+      phone: req.customer.phone || null,
+      useCase: req.customer.use_case || null,
+      plan: req.customer.plan,
+      status: req.customer.status,
+      createdAt: req.customer.created_at,
+      consentVersion: req.customer.consent_version || null,
+      passwordSet: !!req.customer.password_hash,
+      subscribed: !!req.customer.stripe_subscription_id,
+    },
+  });
+});
+
+// List API keys for the customer (currently one key per customer).
+app.get('/api/dashboard/api-keys', requireCustomerAuth, (req, res) => {
+  res.json({
+    keys: [{ id: req.customer.id, prefix: req.customer.key_prefix, createdAt: req.customer.created_at }],
+  });
+});
+
+// Create a new API key (replaces the old one).
+app.post('/api/dashboard/api-keys', requireCustomerAuth, (req, res) => {
+  const rotated = db.rotateApiKey(req.customer.id);
+  if (!rotated) {
+    return sendError(res, req, 404, 'Customer not found.', 'not_found');
+  }
+  res.json({ apiKey: rotated.apiKey, prefix: rotated.prefix });
+});
+
+// Buy credits: one-time purchase via Stripe (not a subscription).
+app.post('/api/dashboard/buy-credits', requireCustomerAuth, async (req, res) => {
+  const amountUsd = Number(req.body && req.body.amountUsd);
+  if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
+    return sendError(res, req, 400, 'A valid amount is required.', 'invalid_request_error');
+  }
+  if (!STRIPE_SECRET_KEY) {
+    return sendError(res, req, 503, 'Payments are not configured yet.', 'payments_not_configured');
+  }
+
+  try {
+    const session = await stripe.createCheckoutSession(STRIPE_SECRET_KEY, {
+      mode: 'payment',
+      'line_items[0][price_data][currency]': 'usd',
+      'line_items[0][price_data][product_data][name]': 'PSRouter credits',
+      'line_items[0][price_data][unit_amount]': Math.round(amountUsd * 100),
+      'line_items[0][quantity]': '1',
+      success_url: `${PUBLIC_URL}/dashboard.html?payment=success`,
+      cancel_url: `${PUBLIC_URL}/dashboard.html?payment=cancel`,
+      'metadata[customer_id]': String(req.customer.id),
+      'metadata[amount_usd]': String(amountUsd),
+      customer_email: req.customer.email,
+    });
+    res.json({ url: session.url });
+  } catch (err) {
+    logger.error({ requestId: req.requestId, error: err.message }, 'Stripe credit purchase failed');
+    sendError(res, req, 502, 'Could not start payment. Please try again.', 'payment_error');
+  }
+});
+
+// ------------------------------------------------------------------
+// Admin API: superuser login and markup management
+// ------------------------------------------------------------------
+
+// Login: validate credentials and issue an admin session token.
+app.post('/api/admin/login', (req, res) => {
+  if (!ADMIN_USERNAME || !ADMIN_PASSWORD) {
+    return sendError(res, req, 503, 'Admin login is not configured. Set ADMIN_USERNAME and ADMIN_PASSWORD.', 'not_configured');
+  }
+  const { username, password } = req.body || {};
+  if (String(username) !== ADMIN_USERNAME || String(password) !== ADMIN_PASSWORD) {
+    return sendError(res, req, 401, 'Invalid admin username or password.', 'authentication_error');
+  }
+  const token = newAdminToken();
+  adminSessions.set(token, { username: ADMIN_USERNAME, expiresAt: Date.now() + ADMIN_SESSION_TTL_MS });
+  // Clean up expired sessions occasionally
+  if (adminSessions.size % 50 === 0) {
+    const now = Date.now();
+    for (const [t, s] of adminSessions) {
+      if (s.expiresAt <= now) adminSessions.delete(t);
+    }
+  }
+  res.json({ token, expiresInMs: ADMIN_SESSION_TTL_MS, username: ADMIN_USERNAME });
+});
+
+// Get current markup settings.
+app.get('/api/admin/settings', requireAdminAuth, (req, res) => {
+  const s = db.getAdminSettings();
+  res.json({
+    markupMode: s.markupMode,
+    markupValue: s.markupValue,
+    updatedAt: s.updatedAt,
+  });
+});
+
+// Update markup settings. mode: 'percentage' or 'dollar'.
+//   percentage: markupValue is a fraction (0.3 = 30% markup)
+//   dollar: markupValue is USD per 1,000,000 tokens added on top of raw cost.
+app.post('/api/admin/settings', requireAdminAuth, express.json({ limit: '100kb' }), (req, res) => {
+  const { markupMode, markupValue } = req.body || {};
+  if (markupMode !== undefined && !['percentage', 'dollar'].includes(markupMode)) {
+    return sendError(res, req, 400, 'markupMode must be "percentage" or "dollar".', 'invalid_request_error');
+  }
+  if (markupValue !== undefined) {
+    const v = Number(markupValue);
+    if (!Number.isFinite(v) || v < 0) {
+      return sendError(res, req, 400, 'markupValue must be a non-negative number.', 'invalid_request_error');
+    }
+  }
+  const current = db.getAdminSettings();
+  const mode = markupMode !== undefined ? markupMode : current.markupMode;
+  const value = markupValue !== undefined ? Number(markupValue) : current.markupValue;
+  db.setAdminSettings(mode, value);
+  const updated = db.getAdminSettings();
+  res.json({
+    markupMode: updated.markupMode,
+    markupValue: updated.markupValue,
+    updatedAt: updated.updatedAt,
+  });
+});
+
+// List all customers with usage (admin only).
+function customerSummary(c) {
+  return {
+    id: c.id,
+    email: c.email,
+    plan: c.plan,
+    status: c.status,
+    keyPrefix: c.key_prefix,
+    usageMonth: c.usage_month,
+    requests: c.usage_count,
+    spentUsd: microsToUsd(c.spent_micros),
+    monthlyCreditUsd: microsToUsd(allowanceFor(c.plan)),
+    remainingUsd: microsToUsd(Math.max(0, allowanceFor(c.plan) - c.spent_micros)),
+    createdAt: c.created_at,
+  };
+}
+
+app.get('/api/admin/customers', requireAdminAuth, (req, res) => {
+  res.json({ customers: db.listCustomers().map(customerSummary) });
+});
+
+// Edit a customer's email and/or plan, or suspend / reactivate them (admin only).
+app.patch('/api/admin/customers/:id', requireAdminAuth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return sendError(res, req, 400, 'Invalid customer id.', 'invalid_request_error');
+  }
+  const row = db.getCustomerById(id);
+  if (!row) {
+    return sendError(res, req, 404, 'Customer not found.', 'not_found');
+  }
+  const body = req.body || {};
+  let email = row.email;
+  let plan = row.plan;
+  let changed = false;
+
+  if (body.email !== undefined) {
+    email = String(body.email).trim().toLowerCase();
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return sendError(res, req, 400, 'Enter a valid email address.', 'invalid_request_error');
+    }
+    changed = true;
+  }
+  if (body.plan !== undefined) {
+    if (!PLANS[body.plan]) {
+      return sendError(res, req, 400, 'Invalid plan.', 'invalid_request_error');
+    }
+    plan = body.plan;
+    changed = true;
+  }
+  if (changed) db.updateCustomer(id, { email, plan });
+
+  if (body.status !== undefined) {
+    if (!['active', 'suspended'].includes(body.status)) {
+      return sendError(res, req, 400, 'Status must be active or suspended.', 'invalid_request_error');
+    }
+    db.setCustomerStatus(id, body.status);
+    // Suspending also logs the customer out of the website everywhere.
+    if (body.status === 'suspended') db.deleteCustomerSessions(id);
+    changed = true;
+  }
+  if (!changed) {
+    return sendError(res, req, 400, 'Nothing to update.', 'invalid_request_error');
+  }
+  logger.info({ requestId: req.requestId, customerId: id, changes: Object.keys(body) }, 'Admin updated customer');
+  res.json({ customer: customerSummary(db.getCustomerById(id)) });
+});
+
+// Permanently delete a customer and their key (admin only).
+app.delete('/api/admin/customers/:id', requireAdminAuth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return sendError(res, req, 400, 'Invalid customer id.', 'invalid_request_error');
+  }
+  if (!db.getCustomerById(id)) {
+    return sendError(res, req, 404, 'Customer not found.', 'not_found');
+  }
+  db.deleteCustomer(id);
+  logger.info({ requestId: req.requestId, customerId: id }, 'Admin deleted customer');
+  res.json({ deleted: true, id });
+});
+
+// Get a single customer's usage detail (admin only).
+app.get('/api/admin/customers/:id', requireAdminAuth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id)) {
+    return sendError(res, req, 400, 'Invalid customer id.', 'invalid_request_error');
+  }
+  const row = db.getCustomerById(id);
+  if (!row) {
+    return sendError(res, req, 404, 'Customer not found.', 'not_found');
+  }
+  const month = currentMonth();
+  const sameMonth = row.usage_month === month;
+  const spent = sameMonth ? row.spent_micros : 0;
+  const requests = sameMonth ? row.usage_count : 0;
+  const allowance = allowanceFor(row.plan);
+  res.json({
+    id: row.id,
+    email: row.email,
+    plan: row.plan,
+    status: row.status,
+    keyPrefix: row.key_prefix,
+    usageMonth: row.usage_month,
+    requests,
+    spentUsd: microsToUsd(spent),
+    monthlyCreditUsd: microsToUsd(allowance),
+    remainingUsd: microsToUsd(Math.max(0, allowance - spent)),
+    createdAt: row.created_at,
+  });
+});
+
+// ------------------------------------------------------------------
+// Stripe webhook handler
+function handleStripeWebhook(req, res) {
+  if (!STRIPE_WEBHOOK_SECRET) {
+    return sendError(res, req, 503, 'Webhook secret is not configured.', 'payments_not_configured');
+  }
+  let event;
+  try {
+    event = stripe.verifyWebhook(req.body, req.headers['stripe-signature'], STRIPE_WEBHOOK_SECRET);
+  } catch (err) {
+    logger.warn({ requestId: req.requestId, error: err.message }, 'Rejected Stripe webhook');
+    return sendError(res, req, 400, 'Invalid webhook signature.', 'invalid_request_error');
+  }
+  try {
+    applyStripeEvent(event, req.requestId);
+  } catch (err) {
+    logger.error({ requestId: req.requestId, error: err.message }, 'Failed to apply Stripe event');
+    return sendError(res, req, 500, 'Could not process event.', 'server_error'); // Stripe retries
+  }
+  res.json({ received: true });
+}
+
+function applyStripeEvent(event, requestId) {
+  if (event.type === 'checkout.session.completed') {
+    const session = event.data.object;
+    if (session.status !== 'complete') return;
+    if (db.hasCheckoutSession(session.id)) return; // already processed
+
+    const plan = session.metadata && session.metadata.plan;
+    const email =
+      normalizeEmail(session.customer_details && session.customer_details.email) || normalizeEmail(session.customer_email);
+
+    // One-time credit purchase
+    if (session.mode === 'payment') {
+      const customerId = Number(session.metadata && session.metadata.customer_id);
+      const amountUsd = Number(session.metadata && session.metadata.amount_usd);
+      if (customerId && Number.isFinite(amountUsd) && amountUsd > 0) {
+        const customer = db.getCustomerById(customerId);
+        if (customer) {
+          const micros = Math.round(amountUsd * 1e6);
+          db.addCredit(customerId, micros);
+          logger.info({ requestId, customerId, amountUsd, micros }, 'Credits added from one-time purchase');
+        }
+      }
+      return;
+    }
+
+    // Subscription checkout (paid plan)
+    if (session.mode !== 'subscription' || !PLANS[plan] || !PLANS[plan].paid) return;
+
+    // Paid registration: recover password hash/salt from pending registration
+    let passwordHash = null;
+    let passwordSalt = null;
+    if (session.metadata && session.metadata.password_hash) {
+      passwordHash = session.metadata.password_hash || null;
+      passwordSalt = session.metadata.password_salt || null;
+      db.deletePendingRegistration(session.id);
+    }
+
+    if (!email) {
+      logger.error({ requestId, session: session.id }, 'Checkout completed without an email address');
+      return;
+    }
+
+    const { apiKey } = db.createCustomer({
+      email,
+      plan,
+      passwordHash,
+      passwordSalt,
+      stripeCustomerId: session.customer || null,
+      stripeSubscriptionId: session.subscription || null,
+      checkoutSessionId: session.id,
+    });
+    db.savePendingKey(session.id, apiKey);
+    db.addLead(email, plan, 'checkout');
+    logger.info({ requestId, plan }, 'Customer created from checkout');
+    return;
+  }
+
+  if (event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') {
+    const sub = event.data.object;
+    const active = event.type !== 'customer.subscription.deleted' && ['active', 'trialing'].includes(sub.status);
+    db.setSubscriptionStatus(sub.id, active ? 'active' : 'inactive');
+  }
+}
+
+// ------------------------------------------------------------
+// Proxy: every other /v1/* path (chat completions, models, embeddings, ...)
+// The raw body is forwarded untouched, except that a "<provider>:" model
+// prefix is removed before the request is sent upstream.
+//
+// Billing (customer keys only):
+//   1. Reserve the worst-case cost (estimated from body size and max_tokens).
+//      Refuse with 402 if the monthly credit would be exceeded.
+//   2. Forward the request. Read the real usage from the response, even when streamed.
+//   3. Settle: charge provider price x markup for the real usage. If the upstream
+//      failed, charge nothing. If no usage was reported, keep the reservation.
+// ------------------------------------------------------------
+async function proxyHandler(req, res) {
+  const rawBody = Buffer.isBuffer(req.body) && req.body.length > 0 ? req.body : null;
+
+  // Parse JSON bodies for routing and model-prefix handling
+  let payload = null;
+  if (rawBody && (isJsonRequest(req) || !req.headers['content-type'])) {
+    try {
+      payload = JSON.parse(rawBody.toString('utf8'));
+    } catch (err) {
+      if (isJsonRequest(req)) {
+        return sendError(res, req, 400, 'Request body is not valid JSON', 'invalid_request_error');
+      }
+    }
+  }
+  if (payload !== null && (typeof payload !== 'object' || Array.isArray(payload))) payload = null;
+
+  let providerName;
+  try {
+    providerName = resolveProvider(req, payload);
+  } catch (err) {
+    return sendError(res, req, 400, err.message, 'invalid_request_error');
+  }
+  const provider = PROVIDERS[providerName];
+
+  if (!provider.apiKey) {
+    return sendError(
+      res,
+      req,
+      503,
+      `No API key configured for provider "${providerName}". Set ${providerName.toUpperCase()}_API_KEY in .env.`,
+      'provider_not_configured'
+    );
+  }
+
+  const customer = req.customer || null;
+
+  // Strip a "<provider>:" model prefix and ask for usage on streams (customers only)
+  let body = rawBody;
+  let modelName = payload && typeof payload.model === 'string' ? payload.model : null;
+  let changed = false;
+  if (payload && modelName && modelName.includes(':')) {
+    const prefix = modelName.split(':')[0].trim().toLowerCase();
+    if (PROVIDERS[prefix]) {
+      modelName = modelName.slice(modelName.indexOf(':') + 1);
+      payload.model = modelName;
+      changed = true;
+    }
+  }
+  // Free plan: force the free model configured for this provider
+  if (customer && customer.plan === 'starter' && payload && STARTER_MODELS[providerName]) {
+    modelName = STARTER_MODELS[providerName];
+    payload.model = modelName;
+    changed = true;
+  }
+  if (customer && payload && payload.stream === true && !payload.stream_options) {
+    payload.stream_options = { include_usage: true };
+    changed = true;
+  }
+  if (changed) body = Buffer.from(JSON.stringify(payload));
+
+  // Step 1: reserve credit before the request runs
+  let reserved = 0;
+  if (customer && payload) {
+    reserved = pricing.estimateMicros(providerName, modelName, rawBody.length, payload);
+  }
+  if (customer) {
+    const check = db.reserveCredit(customer.id, reserved);
+    if (!check.ok) {
+      const allowance = microsToUsd(check.allowanceMicros).toFixed(2);
+      return sendError(
+        res,
+        req,
+        402,
+        `Monthly usage credit ($${allowance}) for your ${customer.plan} plan is used up. Upgrade at ${PUBLIC_URL} or wait until next month.`,
+        'credit_exhausted'
+      );
+    }
+  }
+
+  // req.url still contains the query string; the base URL already ends in /v1
+  const upstreamPath = req.url.replace(/^\/v1/, '');
+  const upstreamUrl = `${provider.baseURL}${upstreamPath}`;
+
+  const headers = {
+    accept: req.headers.accept || 'application/json',
+    authorization: `Bearer ${provider.apiKey}`,
+  };
+  if (body) headers['content-type'] = req.headers['content-type'] || 'application/json';
+  if (req.headers['http-referer']) headers['http-referer'] = req.headers['http-referer'];
+  if (req.headers['x-title']) headers['x-title'] = req.headers['x-title'];
+
+  const controller = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) controller.abort();
+  });
+
+  let upstream = null;
+  let tap = null;
+  try {
+    // Step 2: forward the request
+    try {
+      upstream = await fetch(upstreamUrl, {
+        method: req.method,
+        headers,
+        body: body || undefined,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      logger.error({ requestId: req.requestId, provider: providerName, error: err.message }, 'Upstream request failed');
+      return res.status(502).json({
+        error: {
+          message: `Proxy error to ${providerName}: ${err.message}`,
+          type: 'proxy_error',
+          requestId: req.requestId,
+        },
+      });
+    }
+
+    logger.info(
+      { requestId: req.requestId, provider: providerName, method: req.method, path: upstreamPath.split('?')[0], status: upstream.status },
+      'Proxied request'
+    );
+
+    res.status(upstream.status);
+    for (const [key, value] of upstream.headers) {
+      if (SKIP_RESPONSE_HEADERS.has(key.toLowerCase())) continue;
+      res.setHeader(key, value);
+    }
+    res.setHeader('X-Proxy-Provider', providerName);
+
+    if (customer && upstream.ok) tap = createUsageTap(upstream.headers.get('content-type') || '');
+    if (!upstream.body) return res.end();
+
+    // Stream the body through as it arrives (works for SSE / stream: true)
+    const reader = upstream.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (tap) tap.feed(value);
+      if (!res.write(value)) {
+        // Wait for the client to drain, or stop waiting if it disconnects
+        await new Promise((resolve) => {
+          res.once('drain', resolve);
+          res.once('close', resolve);
+        });
+      }
+    }
+    res.end();
+  } catch (err) {
+    if (!controller.signal.aborted) {
+      logger.warn({ requestId: req.requestId, error: err.message }, 'Stream interrupted');
+    }
+    if (!res.writableEnded) res.end();
+  } finally {
+    // Step 3: settle the reservation with the real cost
+    if (customer) {
+      let micros = 0;
+      if (upstream && upstream.ok) {
+        const usage = tap ? tap.finish() : null;
+        micros = usage ? pricing.costMicros(providerName, modelName, usage) : reserved;
+      }
+      db.settleCredit(customer.id, reserved, micros);
+      logger.info({ requestId: req.requestId, customer: customer.id, costUsd: microsToUsd(micros) }, 'Billed request');
+    }
+  }
+}
+
+app.all('/v1/*', requireClientAuth, express.raw({ type: () => true, limit: '50mb' }), proxyHandler);
+
+// ------------------------------------------------------------
+// Landing page and static files (website)
+// ------------------------------------------------------------
+app.use(express.static(LANDING_DIR, { extensions: ['html'] }));
+
+// ------------------------------------------------------------
+// 404 handler
+// ------------------------------------------------------------
+app.use((req, res) => {
+  res.status(404).json({
+    error: {
+      message: `Route ${req.method} ${req.originalUrl} not found`,
+      type: 'not_found',
+      requestId: req.requestId,
+      suggestion: 'Use POST /v1/chat/completions with a valid model',
+    },
+  });
+});
+
+// ------------------------------------------------------------
+// Error handler
+// ------------------------------------------------------------
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  const status = err.status || err.statusCode || 500;
+  if (status >= 500) {
+    logger.error({ requestId: req.requestId, error: err.message, stack: err.stack }, 'Unhandled error');
+  }
+  if (res.headersSent) return;
+  res.status(status).json({
+    error: {
+      message: status >= 500 ? 'Internal server error' : err.message,
+      type: status >= 500 ? 'server_error' : 'invalid_request_error',
+      requestId: req.requestId,
+    },
+  });
+});
+
+// ------------------------------------------------------------
+// Startup
+// ------------------------------------------------------------
+if (require.main === module) {
+  if (!ROUTER_API_KEY && !ALLOW_UNAUTHENTICATED) {
+    logger.warn('PSROUTER_API_KEY is not set: only customer keys will be accepted on /v1 requests.');
+  }
+  for (const [name, cfg] of Object.entries(PROVIDERS)) {
+    if (!cfg.apiKey) logger.warn({ provider: name }, 'No API key configured for provider');
+  }
+  if (!STRIPE_SECRET_KEY) logger.warn('STRIPE_SECRET_KEY is not set: paid checkout is disabled');
+  if (pricing.entryCount === 0) logger.warn({ file: PRICE_FILE }, 'No model prices loaded: global default prices apply to every request');
+
+  app.listen(PORT, HOST, () => {
+    logger.info({ port: PORT, host: HOST, defaultProvider: DEFAULT_PROVIDER, publicUrl: PUBLIC_URL }, 'psrouter listening');
+  });
+}
+
+module.exports = app;

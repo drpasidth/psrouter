@@ -1,0 +1,10 @@
+{
+  "_note": "USD per 1 million tokens. PLACEHOLDER values: check each provider's current price list and update before launch. Matching is by model-name prefix (longest wins). An empty match is the provider default.",
+  "models": [
+    { "provider": "openai", "match": "gpt-4o-mini", "inputPerMTok": 0.15, "outputPerMTok": 0.6 },
+    { "provider": "openai", "match": "gpt-4o", "inputPerMTok": 2.5, "outputPerMTok": 10 },
+    { "provider": "openai", "match": "", "inputPerMTok": 5, "outputPerMTok": 15 },
+    { "provider": "openrouter", "match": "", "inputPerMTok": 5, "outputPerMTok": 15 },
+    { "provider": "huggingface", "match": "", "inputPerMTok": 1, "outputPerMTok": 3 }
+  ]
+}

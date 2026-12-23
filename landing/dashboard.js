@@ -1,0 +1,354 @@
+// PSRouter customer dashboard.
+(function () {
+  'use strict';
+
+  const token = localStorage.getItem('psr_customer_token');
+  if (!token) {
+    window.location.href = '/login.html';
+    return;
+  }
+
+  const els = {
+    accountEmail: document.getElementById('account-email'),
+    accountPlan: document.getElementById('account-plan'),
+    creditsAmount: document.getElementById('credits-amount'),
+    creditsSub: document.getElementById('credits-sub'),
+    usageRequests: document.getElementById('usage-requests'),
+    usageSpent: document.getElementById('usage-spent'),
+    usageCredit: document.getElementById('usage-credit'),
+    usageRemaining: document.getElementById('usage-remaining'),
+    buyStatus: document.getElementById('buy-status'),
+    buyAmount: document.getElementById('buy-amount'),
+    buyBtn: document.getElementById('buy-credits-btn'),
+    apiKeysStatus: document.getElementById('api-keys-status'),
+    apiKeysList: document.getElementById('api-keys-list'),
+    createKeyBtn: document.getElementById('create-key-btn'),
+    createKeyModal: document.getElementById('create-key-modal'),
+    newKeyBox: document.getElementById('new-key-box'),
+    newKeyText: document.getElementById('new-key-text'),
+    copyNewKeyBtn: document.getElementById('copy-new-key'),
+    closeCreateKeyBtn: document.getElementById('close-create-key'),
+    logoutBtn: document.getElementById('logout-btn'),
+  };
+
+  let dashboardData = null;
+  let activeKey = 'credits';
+
+  function setStatus(el, message, isError) {
+    el.textContent = message;
+    el.className = 'status ' + (isError ? 'err' : 'ok');
+    el.hidden = false;
+  }
+  function hideStatus(el) { el.hidden = true; }
+
+  async function fetchJSON(url, opts = {}) {
+    const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + token };
+    if (opts.headers) Object.assign(headers, opts.headers);
+    const response = await fetch(url, { method: opts.method || 'GET', headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (response.status === 401) {
+        localStorage.removeItem('psr_customer_token');
+        localStorage.removeItem('psr_customer_email');
+        localStorage.removeItem('psr_customer_plan');
+        window.location.href = '/login.html';
+        return null;
+      }
+      throw new Error((data.error && data.error.message) || 'Request failed.');
+    }
+    return data;
+  }
+
+  // ---- Helpers for the detail tabs ----
+  const esc = (v) => String(v === null || v === undefined ? '' : v)
+    .replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const dash = (v) => (v === null || v === undefined || v === '' ? '—' : v);
+  const usd = (v) => '$' + Number(v || 0).toFixed(2);
+  const when = (v) => (v ? new Date(v).toLocaleString() : null);
+  function rows(items) {
+    return '<div class="detail-grid">' + items.map(([label, value]) =>
+      `<div class="detail-label">${esc(label)}</div><div>${esc(dash(value))}</div>`).join('') + '</div>';
+  }
+  function bar(pct) {
+    const p = Math.max(0, Math.min(100, Number(pct) || 0));
+    return `<div class="usage-bar"><span class="${p >= 90 ? 'warn' : ''}" style="width:${p}%"></span></div>`;
+  }
+  function note(text) {
+    return `<p style="color:var(--muted);font-size:0.85rem;margin-top:16px;">${esc(text)}</p>`;
+  }
+
+  // Builds the content for each sidebar tab from the dashboard data.
+  function detailFor(key, d) {
+    const a = d.account || {};
+    const keyPrefix = d.apiKeyPrefix ? d.apiKeyPrefix + '…' : null;
+    const allowance = Number(d.monthlyCreditUsd) || 0;
+    const used = allowance > 0 ? Math.min(100, Math.round((d.spentUsd / allowance) * 100)) : 0;
+
+    switch (key) {
+      case 'workspaces':
+        return {
+          title: 'Workspaces',
+          html: rows([
+            ['Workspace', 'Personal'],
+            ['Owner', d.email],
+            ['Plan', d.plan],
+            ['Status', d.status],
+            ['API key', keyPrefix],
+            ['Created', when(a.createdAt)],
+          ]) + note('Each account has one personal workspace. Team workspaces are not available yet.'),
+        };
+      case 'activity':
+        return {
+          title: 'Activity',
+          html: rows([
+            ['Month', d.month],
+            ['Requests this month', d.requests],
+            ['Spent this month', '$' + Number(d.spentUsd).toFixed(4)],
+            ['Monthly credit', usd(d.monthlyCreditUsd)],
+            ['Remaining', usd(d.remainingUsd)],
+          ]) + bar(used) + note('Only monthly totals are kept. A daily breakdown is not available yet.'),
+        };
+      case 'logs':
+        return {
+          title: 'Logs',
+          html: rows([
+            ['Month', d.month],
+            ['Requests recorded this month', d.requests],
+          ]) + note('Per-request logs (model, tokens, cost, time) are not stored yet. Only monthly totals are kept.'),
+        };
+      case 'guardrails':
+        return {
+          title: 'Guardrails',
+          html: rows([
+            ['Plan', d.plan],
+            ['Monthly credit limit', usd(d.monthlyCreditUsd)],
+            ['Spent this month', usd(d.spentUsd)],
+            ['Remaining', usd(d.remainingUsd)],
+            ['Used', used + '%'],
+          ]) + bar(used) + note(Number(d.remainingUsd) > 0
+            ? 'Spending limits follow your plan. Upgrade or add credits to raise the limit.'
+            : 'No credit is left this month. Add credits or wait for the next month to continue.'),
+        };
+      case 'notifications':
+        return {
+          title: 'Notifications',
+          html: rows([
+            ['Account email', d.email],
+            ['Account status', d.status],
+            ['Usage alerts', 'Not available yet'],
+          ]) + note('Email notifications for account and usage alerts are not set up yet.'),
+        };
+      case 'privacy':
+        return {
+          title: 'Privacy',
+          html: rows([
+            ['PDPA Notice and Service Agreement', a.consentVersion ? 'Accepted (version ' + a.consentVersion + ')' : 'Not recorded'],
+            ['Full name', a.fullName],
+            ['Company', a.company],
+            ['Address', a.address],
+            ['Tax ID', a.taxId],
+            ['Phone', a.phone],
+            ['Use case', a.useCase],
+          ]) + note('These details are used to run your account. To change them, contact us.'),
+        };
+      case 'security':
+        return {
+          title: 'Security',
+          html: rows([
+            ['Sign-in email', d.email],
+            ['User name', a.username],
+            ['Password', a.passwordSet ? 'Set' : 'Not set'],
+            ['API key', keyPrefix],
+            ['Account status', d.status],
+          ]) + note('Changing your password and two-factor sign-in are not available yet.'),
+        };
+      case 'preferences':
+        return {
+          title: 'Preferences',
+          html: rows([
+            ['Plan', d.plan],
+            ['Billing', a.subscribed ? 'Paid subscription' : 'Free starter plan'],
+            ['Currency', 'USD'],
+          ]) + note('Language and time zone settings are not available yet.'),
+        };
+      default:
+        return null;
+    }
+  }
+
+  function renderDetail() {
+    const body = document.getElementById('detail-body');
+    const title = document.getElementById('detail-title');
+    if (!dashboardData) {
+      body.innerHTML = '<div class="empty">Loading...</div>';
+      return;
+    }
+    const view = detailFor(activeKey, dashboardData);
+    if (!view) return;
+    title.textContent = view.title;
+    body.innerHTML = view.html;
+  }
+
+  async function loadDashboard() {
+    const data = await fetchJSON('/api/dashboard');
+    if (!data) return;
+    dashboardData = data;
+
+    els.accountEmail.textContent = data.email;
+    els.accountPlan.textContent = data.plan;
+    els.creditsAmount.textContent = '$' + data.monthlyCreditUsd.toFixed(2);
+    els.creditsSub.textContent = data.plan.charAt(0).toUpperCase() + data.plan.slice(1) + ' plan';
+    els.usageRequests.textContent = data.requests;
+    els.usageSpent.textContent = '$' + data.spentUsd.toFixed(4);
+    els.usageCredit.textContent = '$' + data.monthlyCreditUsd.toFixed(2);
+    const remaining = data.remainingUsd;
+    els.usageRemaining.textContent = '$' + remaining.toFixed(2);
+    els.usageRemaining.className = 'status-value ' + (remaining > 0 ? 'ok' : 'warn');
+
+    // Profile section
+    const a = data.account || {};
+    const show = (v) => v || '—';
+    const setProfile = (id, v) => { document.getElementById(id).textContent = show(v); };
+    setProfile('profile-email', data.email);
+    setProfile('profile-username', a.username);
+    setProfile('profile-fullname', a.fullName);
+    setProfile('profile-company', a.company);
+    setProfile('profile-address', a.address);
+    setProfile('profile-taxid', a.taxId);
+    setProfile('profile-phone', a.phone);
+    setProfile('profile-usecase', a.useCase);
+    setProfile('profile-plan', data.plan);
+    setProfile('profile-status', data.status);
+    setProfile('profile-created', a.createdAt ? new Date(a.createdAt).toLocaleString() : null);
+
+    renderDetail();
+  }
+
+  async function loadApiKeys() {
+    const data = await fetchJSON('/api/dashboard/api-keys');
+    if (!data) return;
+    if (!data.keys || data.keys.length === 0) {
+      els.apiKeysList.innerHTML = '<div class="empty">No API keys yet. Create one to start using PSRouter.</div>';
+      return;
+    }
+    const html = data.keys.map((k) => `
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border);">
+        <span style="font-family:ui-monospace,monospace;color:var(--muted);">${k.prefix}…</span>
+        <span style="font-size:0.85rem;color:var(--muted);">${new Date(k.createdAt).toLocaleString()}</span>
+      </div>
+    `).join('');
+    els.apiKeysList.innerHTML = html;
+  }
+
+  // --- Buy credits ---
+  els.buyBtn.addEventListener('click', async () => {
+    const amount = Number(els.buyAmount.value);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setStatus(els.buyStatus, 'Enter a valid amount.', true);
+      return;
+    }
+    els.buyBtn.disabled = true;
+    try {
+      const data = await fetchJSON('/api/dashboard/buy-credits', {
+        method: 'POST',
+        body: { amountUsd: amount },
+      });
+      if (data && data.url) {
+        window.location.href = data.url;
+      }
+    } catch (err) {
+      setStatus(els.buyStatus, err.message, true);
+    } finally {
+      els.buyBtn.disabled = false;
+    }
+  });
+
+  // --- Create API key ---
+  els.createKeyBtn.addEventListener('click', async () => {
+    els.createKeyModal.classList.add('open');
+  });
+
+  els.closeCreateKeyBtn.addEventListener('click', () => {
+    els.createKeyModal.classList.remove('open');
+    els.newKeyBox.hidden = true;
+  });
+
+  // Click outside modal to close
+  els.createKeyModal.addEventListener('click', (e) => {
+    if (e.target === els.createKeyModal) {
+      els.createKeyModal.classList.remove('open');
+      els.newKeyBox.hidden = true;
+    }
+  });
+
+  // The modal gets a "Generate key" button that POSTs to create the key.
+  const createInModalBtn = document.createElement('button');
+  createInModalBtn.type = 'button';
+  createInModalBtn.className = 'btn btn-primary';
+  createInModalBtn.textContent = 'Generate key';
+  createInModalBtn.style.width = '100%';
+  createInModalBtn.style.marginBottom = '12px';
+  const modalBody = els.createKeyModal.querySelector('.modal');
+  const actions = modalBody.querySelector('.modal-actions');
+  modalBody.insertBefore(createInModalBtn, actions);
+
+  createInModalBtn.addEventListener('click', async () => {
+    try {
+      const data = await fetchJSON('/api/dashboard/api-keys', { method: 'POST' });
+      if (data) {
+        els.newKeyText.textContent = data.apiKey;
+        els.newKeyBox.hidden = false;
+        createInModalBtn.hidden = true;
+        setStatus(els.apiKeysStatus, 'API key created. Save it now.', false);
+      }
+    } catch (err) {
+      setStatus(els.apiKeysStatus, err.message, true);
+    }
+  });
+
+  els.copyNewKeyBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(els.newKeyText.textContent);
+      els.copyNewKeyBtn.textContent = 'Copied';
+      setTimeout(() => { els.copyNewKeyBtn.textContent = 'Copy key'; }, 1500);
+    } catch (err) {
+      // ignore
+    }
+  });
+
+  // --- Logout ---
+  els.logoutBtn.addEventListener('click', async () => {
+    try {
+      await fetchJSON('/api/auth/logout', { method: 'POST' });
+    } catch (err) {
+      // ignore
+    }
+    localStorage.removeItem('psr_customer_token');
+    localStorage.removeItem('psr_customer_email');
+    localStorage.removeItem('psr_customer_plan');
+    window.location.href = '/login.html';
+  });
+
+  // --- Sidebar tabs (selected by the URL hash, e.g. #activity) ---
+  const staticSections = { credits: 'sec-credits', profile: 'sec-profile', keys: 'sec-keys' };
+  function showSection(name) {
+    const link = document.querySelector(`.sidebar-nav a[data-section="${name}"]`);
+    activeKey = link ? link.dataset.section : 'credits';
+    const label = link ? link.textContent.trim() : 'Credits';
+    const target = staticSections[activeKey] || 'sec-detail';
+
+    document.querySelectorAll('.sidebar-nav a').forEach((a) => a.classList.toggle('active', a.dataset.section === activeKey));
+    document.querySelectorAll('.section').forEach((s) => { s.hidden = s.id !== target; });
+    document.getElementById('page-title').textContent = label;
+    if (target === 'sec-detail') renderDetail();
+  }
+  function currentSection() {
+    return window.location.hash.replace('#', '') || 'credits';
+  }
+  window.addEventListener('hashchange', () => showSection(currentSection()));
+
+  // --- Init ---
+  showSection(currentSection());
+  loadDashboard();
+  loadApiKeys();
+})();

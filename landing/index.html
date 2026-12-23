@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PSRouter — One API for every AI model</title>
+  <meta name="description" content="PSRouter is an OpenAI-compatible AI gateway. Connect your apps and agents to Hugging Face, OpenAI and OpenRouter models through one endpoint.">
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131a2e;
+      --border: #24304f;
+      --text: #e6ebf5;
+      --muted: #9aa6c2;
+      --accent: #6d8cff;
+      --accent-2: #3ad0a4;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    .container { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+
+    header {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(11, 16, 32, 0.9);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+    header .container {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 64px;
+    }
+    .logo { font-weight: 700; font-size: 1.2rem; color: var(--text); }
+    .logo span { color: var(--accent); }
+    nav a { color: var(--muted); margin-left: 24px; font-size: 0.95rem; }
+    nav a:hover { color: var(--text); }
+
+    .btn {
+      display: inline-block;
+      padding: 12px 22px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      border: 1px solid transparent;
+      cursor: pointer;
+    }
+    button.btn { font-family: inherit; cursor: pointer; }
+    button.btn:disabled { opacity: 0.6; cursor: wait; }
+    .btn-primary { background: #9fd3ff; color: #0b1020; }
+    .btn-primary:hover { background: #7fc1f5; }
+    .btn-ghost { background: transparent; border-color: var(--border); color: var(--text); }
+    .btn-ghost:hover { border-color: var(--accent); }
+
+    .hero { padding: 96px 0 72px; text-align: center; }
+    .hero h1 {
+      font-size: clamp(2.2rem, 5vw, 3.4rem);
+      line-height: 1.15;
+      margin-bottom: 20px;
+    }
+    .hero h1 span {
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero p.lead {
+      color: var(--muted);
+      font-size: 1.15rem;
+      max-width: 680px;
+      margin: 0 auto 36px;
+    }
+    .cta-row { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+
+    .code {
+      margin: 56px auto 0;
+      max-width: 720px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      text-align: left;
+      overflow: hidden;
+    }
+    .code-head {
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    .code pre {
+      padding: 18px 20px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.9rem;
+      color: #cfd8f0;
+    }
+
+    section { padding: 72px 0; }
+    section h2 {
+      text-align: center;
+      font-size: 2rem;
+      margin-bottom: 12px;
+    }
+    .section-sub {
+      text-align: center;
+      color: var(--muted);
+      margin-bottom: 48px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 20px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 26px;
+    }
+    .card h3 { font-size: 1.1rem; margin-bottom: 8px; }
+    .card p { color: var(--muted); font-size: 0.95rem; }
+    .icon {
+      width: 40px; height: 40px; border-radius: 10px;
+      background: rgba(109, 140, 255, 0.15);
+      color: var(--accent);
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 700; margin-bottom: 14px;
+    }
+
+    .pricing { background: #0f1528; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+    .plan { position: relative; display: flex; flex-direction: column; }
+    .plan .price { font-size: 2.2rem; font-weight: 700; margin: 12px 0 4px; }
+    .plan .price small { font-size: 0.95rem; color: var(--muted); font-weight: 400; }
+    .plan ul { list-style: none; margin: 18px 0 26px; color: var(--muted); font-size: 0.95rem; flex: 1; }
+    .plan li { padding: 6px 0; }
+    .plan li::before { content: "✓  "; color: var(--accent-2); }
+    .plan.featured { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+    .badge {
+      position: absolute; top: -12px; left: 26px;
+      background: var(--accent); color: #fff;
+      font-size: 0.75rem; font-weight: 600;
+      padding: 4px 10px; border-radius: 999px;
+    }
+    .plan .btn { text-align: center; }
+    .note { text-align: center; color: var(--muted); font-size: 0.85rem; margin-top: 28px; }
+    .signup-row { max-width: 420px; margin: 0 auto 12px; }
+    .signup-row input {
+      width: 100%; padding: 12px 14px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--panel);
+      color: var(--text); font-size: 1rem; font-family: inherit;
+    }
+    .signup-row input:focus { outline: none; border-color: var(--accent); }
+    .key-box {
+      max-width: 620px; margin: 0 auto 32px; text-align: center;
+      background: var(--panel); border: 1px solid var(--accent-2);
+      border-radius: 12px; padding: 18px;
+    }
+    .key-box[hidden] { display: none; }
+    .key-box code {
+      display: block; word-break: break-all; margin: 10px 0 14px;
+      font-size: 0.95rem; color: var(--accent-2);
+    }
+    .key-label { color: var(--muted); font-size: 0.9rem; }
+    .starter-form {
+      max-width: 420px; margin: 0 auto 24px; text-align: left;
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 20px;
+    }
+    .starter-form[hidden] { display: none; }
+    .starter-form h3 { font-size: 1.05rem; margin-bottom: 4px; }
+    .starter-form .hint { color: var(--muted); font-size: 0.85rem; margin-bottom: 14px; }
+    .starter-form label { display: block; color: var(--muted); font-size: 0.85rem; margin: 10px 0 4px; }
+    .starter-form input, .starter-form textarea {
+      width: 100%; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg);
+      color: var(--text); font-size: 0.95rem; font-family: inherit;
+    }
+    .starter-form textarea { resize: vertical; min-height: 64px; }
+    .starter-form select {
+      width: 100%; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg);
+      color: var(--text); font-size: 0.95rem; font-family: inherit;
+    }
+    .starter-form input:focus, .starter-form textarea:focus, .starter-form select:focus { outline: none; border-color: var(--accent); }
+    .starter-form .btn { width: 100%; margin-top: 16px; }
+    .starter-form .consent-title { margin-top: 22px; }
+    .starter-form .pw-wrap { position: relative; }
+    .starter-form .pw-wrap input { padding-right: 44px; }
+    .starter-form .pw-toggle {
+      position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+      background: none; border: 0; padding: 6px; line-height: 0;
+      color: var(--muted); cursor: pointer;
+    }
+    .starter-form .pw-toggle:hover, .starter-form .pw-toggle:focus-visible { color: var(--text); }
+    .starter-form .pw-toggle .eye-slash { display: none; }
+    .starter-form .pw-toggle.is-visible .eye-slash { display: inline; }
+    .starter-form .doc-box {
+      max-height: 160px; overflow-y: auto; padding: 12px; margin-top: 10px;
+      border: 1px solid var(--border); border-radius: 8px; background: var(--bg);
+      color: var(--muted); font-size: 0.85rem; line-height: 1.5;
+    }
+    .starter-form .doc-box h4 { color: var(--text); font-size: 0.95rem; margin-bottom: 6px; }
+    .starter-form .doc-box p { margin-bottom: 8px; }
+    .starter-form .consent { display: flex; gap: 8px; align-items: center; margin: 10px 0 0; color: var(--text); font-size: 0.9rem; cursor: pointer; }
+    .starter-form .consent input { width: auto; margin: 0; }
+    .starter-form .consent input:disabled + span, .starter-form .consent:has(input:disabled) { opacity: 0.55; cursor: not-allowed; }
+
+    .steps { counter-reset: step; }
+    .step { display: flex; gap: 18px; margin-bottom: 26px; }
+    .step-num {
+      flex: 0 0 40px; height: 40px; border-radius: 50%;
+      background: var(--accent); color: #fff;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 700;
+    }
+    .step h3 { font-size: 1.05rem; margin-bottom: 4px; }
+    .step p { color: var(--muted); }
+
+    .faq details {
+      border-bottom: 1px solid var(--border);
+      padding: 18px 0;
+    }
+    .faq summary { cursor: pointer; font-weight: 600; }
+    .faq details p { color: var(--muted); margin-top: 10px; }
+
+    .final-cta { text-align: center; padding: 80px 0; }
+    .final-cta h2 { margin-bottom: 16px; }
+    .final-cta p { color: var(--muted); margin-bottom: 28px; }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    footer .container { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+
+    @media (max-width: 640px) {
+      nav a { display: none; }
+      .hero { padding: 64px 0 48px; }
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="container">
+      <div class="logo">PS<span>Router</span></div>
+      <nav>
+        <a href="#features">Features</a>
+        <a href="#how">How it works</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#faq">FAQ</a>
+        <a href="/login.html">Log in</a>
+      </nav>
+      <a class="btn btn-primary" href="#pricing">Get API key</a>
+    </div>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div class="container">
+        <h1>One API for every <span>AI model</span></h1>
+        <p class="lead">
+          PSRouter is an OpenAI-compatible AI gateway and agent service. Point your apps and
+          tools at one endpoint and reach models from Hugging Face, OpenAI and OpenRouter,
+          with one key and one bill.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="#pricing">See pricing</a>
+          <a class="btn btn-ghost" href="#how">How it works</a>
+        </div>
+
+        <div class="code">
+          <div class="code-head">Works with any OpenAI-compatible client</div>
+          <pre>curl https://api.your-psrouter.com/v1/chat/completions \
+  -H "Authorization: Bearer $PSROUTER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"openrouter:anthropic/claude-3-haiku",
+       "messages":[{"role":"user","content":"Hello"}]}'</pre>
+        </div>
+      </div>
+    </div>
+
+    <section id="features">
+      <div class="container">
+        <h2>Everything you need to ship AI</h2>
+        <p class="section-sub">Built for developers and AI agents that need reliable model access.</p>
+        <div class="grid">
+          <div class="card">
+            <div class="icon">1</div>
+            <h3>One endpoint</h3>
+            <p>Use the same <code>/v1/chat/completions</code> API for every model. Change one string to switch models.</p>
+          </div>
+          <div class="card">
+            <div class="icon">2</div>
+            <h3>Multiple providers</h3>
+            <p>Route to Hugging Face, OpenAI or OpenRouter with a header or a model prefix. No code changes.</p>
+          </div>
+          <div class="card">
+            <div class="icon">3</div>
+            <h3>Streaming</h3>
+            <p>Server-sent events are forwarded as they arrive, so chat and agent responses feel instant.</p>
+          </div>
+          <div class="card">
+            <div class="icon">4</div>
+            <h3>Secure access</h3>
+            <p>Each client gets its own key. Provider keys stay on our servers and are never shown to users.</p>
+          </div>
+          <div class="card">
+            <div class="icon">5</div>
+            <h3>Agent-ready</h3>
+            <p>Works out of the box with coding agents and editors that accept a custom OpenAI-compatible base URL.</p>
+          </div>
+          <div class="card">
+            <div class="icon">6</div>
+            <h3>Transparent usage</h3>
+            <p>Every request has a request ID and provider header, so you can trace calls and check what you pay for.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="how" style="padding-top: 0;">
+      <div class="container">
+        <h2>Get started in minutes</h2>
+        <p class="section-sub">Three steps from signup to your first request.</p>
+        <div class="steps" style="max-width: 640px; margin: 0 auto;">
+          <div class="step">
+            <div class="step-num">1</div>
+            <div>
+              <h3>Get your PSRouter API key</h3>
+              <p>Sign up and choose a plan. You receive one key to use in every app.</p>
+            </div>
+          </div>
+          <div class="step">
+            <div class="step-num">2</div>
+            <div>
+              <h3>Set the base URL</h3>
+              <p>Use <code>https://api.your-psrouter.com/v1</code> as the base URL in your app, editor or agent.</p>
+            </div>
+          </div>
+          <div class="step">
+            <div class="step-num">3</div>
+            <div>
+              <h3>Pick a model and go</h3>
+              <p>Use any supported model, such as <code>openai:gpt-4o-mini</code> or <code>meta-llama/Llama-3.1-8B-Instruct</code>.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="pricing" class="pricing">
+      <div class="container">
+        <h2>Simple pricing</h2>
+        <p class="section-sub">Pay for what you use, or choose a monthly plan. Prices are placeholders; update them before launch.</p>
+        <div class="signup-row">
+          <input id="email" type="email" placeholder="you@company.com" autocomplete="email" aria-label="Email address">
+        </div>
+        <p id="status" class="note" role="status"></p>
+        <form id="starter-form" class="starter-form" hidden novalidate>
+          <h3>Tell us about you</h3>
+          <p class="hint">We need these details before we issue your free key. All fields are required.</p>
+          <label for="starter-username">User name</label>
+          <input id="starter-username" name="username" type="text" maxlength="32" autocomplete="username" required>
+          <label for="starter-password">Password (at least 8 characters)</label>
+          <div class="pw-wrap">
+            <input id="starter-password" name="password" type="password" maxlength="128" autocomplete="new-password" required>
+            <button type="button" id="toggle-password" class="pw-toggle" aria-label="Show password" aria-pressed="false">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/>
+                <circle cx="12" cy="12" r="3"/>
+                <line class="eye-slash" x1="3" y1="3" x2="21" y2="21"/>
+              </svg>
+            </button>
+          </div>
+          <label for="starter-name">Full name</label>
+          <input id="starter-name" name="name" type="text" maxlength="100" autocomplete="name" required>
+          <label for="starter-company">Company name</label>
+          <input id="starter-company" name="company" type="text" maxlength="100" autocomplete="organization" required>
+          <label for="starter-address">Address</label>
+          <textarea id="starter-address" name="address" maxlength="300" autocomplete="street-address" required></textarea>
+          <label for="starter-tax-id">Tax ID</label>
+          <input id="starter-tax-id" name="taxId" type="text" maxlength="50" required>
+          <label for="starter-phone">Telephone / mobile phone</label>
+          <input id="starter-phone" name="phone" type="tel" maxlength="30" autocomplete="tel" required>
+          <label for="starter-use-case">What will you build?</label>
+          <select id="starter-use-case" name="useCase" required>
+            <option value="">Select one...</option>
+            <option value="AI chatbot or assistant">AI chatbot or assistant</option>
+            <option value="Coding tool or IDE integration">Coding tool or IDE integration</option>
+            <option value="Content generation">Content generation</option>
+            <option value="Document or data analysis">Document or data analysis</option>
+            <option value="Automation or AI agent">Automation or AI agent</option>
+            <option value="Web or mobile app feature">Web or mobile app feature</option>
+            <option value="Research or testing">Research or testing</option>
+            <option value="Other">Other</option>
+          </select>
+          <h3 class="consent-title">Read and accept</h3>
+          <p class="hint">Scroll to the end of each document to enable its checkbox.</p>
+          <div class="doc-box" id="pdpa-doc" tabindex="0">
+            <h4>Personal Data Protection Act (PDPA) Notice</h4>
+            <p>PSRouter collects the personal data you enter on this form: your full name, company name, address, Tax ID, telephone or mobile number, email address and a description of your intended use. We use this data to create and manage your account, issue your API key, send service messages, meet tax and accounting obligations, and prevent misuse.</p>
+            <p>We keep this data only as long as needed for these purposes or as required by law. We do not sell your personal data. We may share it with service providers that help us run PSRouter (such as hosting and payment providers) under confidentiality obligations, and with authorities when the law requires it.</p>
+            <p>Under the PDPA you may request access to, correction of, or deletion of your personal data, withdraw consent, or object to certain processing. To exercise these rights, contact us through the address listed on our website. Withdrawing consent may mean we can no longer provide the service to you.</p>
+          </div>
+          <label class="consent"><input id="accept-pdpa" type="checkbox" disabled> I have read and accept the PDPA Notice.</label>
+          <div class="doc-box" id="terms-doc" tabindex="0">
+            <h4>Service Agreement</h4>
+            <p>By using PSRouter you agree to use the API only for lawful purposes and to keep your API key confidential. You are responsible for all activity made with your key. Do not share, resell, or publish your key.</p>
+            <p>The Starter plan is free and includes a limited monthly usage credit. We may change, limit, or suspend the Starter plan, the credit, or any feature at any time. Paid plans are billed as shown at checkout.</p>
+            <p>PSRouter is provided "as is". To the extent permitted by law, we are not liable for indirect or consequential losses. We may suspend a key that is used abusively or in breach of this agreement. You may stop using the service at any time.</p>
+          </div>
+          <label class="consent"><input id="accept-terms" type="checkbox" disabled> I have read and accept the Service Agreement.</label>
+          <button id="starter-submit" class="btn btn-primary" type="submit">Get my free key</button>
+        </form>
+        <div id="key-box" class="key-box" hidden>
+          <div class="key-label">Your PSRouter API key (shown once)</div>
+          <code id="key-text"></code>
+          <button id="copy-key" class="btn btn-ghost" type="button">Copy key</button>
+          <div class="key-label" style="margin-top: 16px;">Your PSRouter base URL</div>
+          <code id="endpoint-text"></code>
+          <button id="copy-endpoint" class="btn btn-ghost" type="button">Copy base URL</button>
+        </div>
+        <div class="grid" style="max-width: 920px; margin: 0 auto;">
+          <div class="card plan">
+            <h3>Starter</h3>
+            <p>For trying PSRouter and small projects.</p>
+            <div class="price">$0 <small>/ month</small></div>
+            <ul>
+              <li>1 API key</li>
+              <li>Hugging Face models</li>
+              <li>Community support</li>
+              <li>$0.50 of model usage per month</li>
+            </ul>
+            <button class="btn btn-ghost" data-plan="starter" type="button">Start free</button>
+          </div>
+
+          <div class="card plan featured">
+            <span class="badge">Most popular</span>
+            <h3>Pro</h3>
+            <p>For developers and agents in daily use.</p>
+            <div class="price">$19 <small>/ month</small></div>
+            <ul>
+              <li>5 API keys</li>
+              <li>All providers: Hugging Face, OpenAI, OpenRouter</li>
+              <li>$10 of model usage per month included</li>
+              <li>Email support</li>
+            </ul>
+            <button class="btn btn-primary" data-plan="pro" type="button">Choose Pro</button>
+          </div>
+
+          <div class="card plan">
+            <h3>Team</h3>
+            <p>For teams that share access and need control.</p>
+            <div class="price">$79 <small>/ month</small></div>
+            <ul>
+              <li>Unlimited API keys</li>
+              <li>$50 of model usage per month included</li>
+              <li>Usage dashboard per key</li>
+              <li>Priority support</li>
+            </ul>
+            <button class="btn btn-ghost" data-plan="team" type="button">Choose Team</button>
+          </div>
+        </div>
+        <p class="note">Each plan includes model usage credit at provider prices plus a margin. Requests stop when the monthly credit is used up. Taxes may apply.</p>
+      </div>
+    </section>
+
+    <section id="faq" class="faq">
+      <div class="container" style="max-width: 760px;">
+        <h2>Frequently asked questions</h2>
+        <p class="section-sub">Can't find an answer? <a href="mailto:hello@example.com">Email us</a>.</p>
+        <details>
+          <summary>Is it compatible with OpenRouter clients?</summary>
+          <p>Yes. PSRouter uses the OpenAI chat completions format, so most clients that accept a custom base URL work with it.</p>
+        </details>
+        <details>
+          <summary>Which models can I use?</summary>
+          <p>Any model offered by the providers we route to. Use a prefix such as <code>openai:</code> or <code>openrouter:</code>, or send the model name alone to use the default provider.</p>
+        </details>
+        <details>
+          <summary>Do you store my prompts?</summary>
+          <p>PSRouter forwards requests without changing them. Describe your logging and retention policy here before launch.</p>
+        </details>
+        <details>
+          <summary>Can I cancel at any time?</summary>
+          <p>Yes. Monthly plans can be cancelled at any time and remain active until the end of the billing period.</p>
+        </details>
+      </div>
+    </section>
+
+    <div class="final-cta">
+      <div class="container">
+        <h2>Ready to route your AI?</h2>
+        <p>Get your key and send your first request today.</p>
+        <a class="btn btn-primary" href="#pricing">Get API key</a>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="container">
+      <span>© PSRouter. All rights reserved.</span>
+      <span>
+        <a href="#pricing">Pricing</a> ·
+        <a href="mailto:hello@example.com">Contact</a>
+      </span>
+    </div>
+  </footer>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PSRouter Admin — Superuser Dashboard</title>
+  <meta name="description" content="PSRouter superuser dashboard: manage markup and view customer usage.">
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131a2e;
+      --border: #24304f;
+      --text: #e6ebf5;
+      --muted: #9aa6c2;
+      --accent: #6d8cff;
+      --accent-2: #3ad0a4;
+      --danger: #ff6b6b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    .container { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+
+    header {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(11, 16, 32, 0.9);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+    header .container {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 64px;
+    }
+    .logo { font-weight: 700; font-size: 1.2rem; color: var(--text); }
+    .logo span { color: var(--accent); }
+    nav a { color: var(--muted); margin-left: 24px; font-size: 0.95rem; }
+    nav a:hover { color: var(--text); }
+
+    .btn {
+      display: inline-block;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      border: 1px solid transparent;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    button.btn { cursor: pointer; }
+    button.btn:disabled { opacity: 0.6; cursor: wait; }
+    .btn-primary { background: #9fd3ff; color: #0b1020; }
+    .btn-primary:hover { background: #7fc1f5; }
+    .btn-ghost { background: transparent; border-color: var(--border); color: var(--text); }
+    .btn-ghost:hover { border-color: var(--accent); }
+    .btn-danger { background: #9fd3ff; color: #0b1020; }
+    .btn-danger:hover { background: #7fc1f5; }
+    .table-btn { padding: 5px 10px; font-size: 0.8rem; margin: 2px 6px 2px 0; white-space: nowrap; }
+    .table-btn:last-child { margin-right: 0; }
+
+    .modal {
+      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6);
+      display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px;
+    }
+    .modal[hidden] { display: none; }
+    .modal-card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      padding: 24px; width: 100%; max-width: 420px;
+    }
+    .modal-card h3 { font-size: 1.1rem; margin-bottom: 16px; color: var(--accent); }
+    .modal-card input, .modal-card select {
+      width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--text); font-size: 0.95rem; font-family: inherit;
+    }
+    .modal-card input:focus, .modal-card select:focus { outline: none; border-color: var(--accent); }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 20px; }
+
+    .login-page { display: flex; align-items: center; justify-content: center; min-height: 60vh; }
+    .login-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 32px 40px;
+      width: 100%;
+      max-width: 400px;
+    }
+    .login-card h2 { font-size: 1.25rem; margin-bottom: 24px; }
+    .form-group { margin-bottom: 18px; }
+    .form-group label { display: block; margin-bottom: 6px; font-size: 0.95rem; color: var(--muted); }
+    .form-group input {
+      width: 100%; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg);
+      color: var(--text); font-size: 1rem; font-family: inherit;
+    }
+    .form-group input:focus { outline: none; border-color: var(--accent); }
+    .password-field { position: relative; display: flex; align-items: center; }
+    .password-input { display: flex; align-items: center; width: 100%; }
+    .password-input input { flex: 1; width: auto; padding-right: 40px; border-radius: 8px 0 0 8px; }
+    .toggle-password {
+      padding: 0 12px; border: 1px solid var(--border); border-left: none;
+      border-radius: 0 8px 8px 0; background: var(--bg); color: var(--muted);
+      cursor: pointer; font-size: 1rem; line-height: 1; display: flex; align-items: center; justify-content: center;
+      height: 44px; min-width: 44px;
+    }
+    .toggle-password:hover { color: var(--text); border-color: var(--accent); }
+    .toggle-password:active { opacity: 0.8; }
+    .toggle-password svg { width: 18px; height: 18px; display: block; }
+
+    .dashboard { padding: 48px 0; }
+    .dashboard-header {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 32px;
+    }
+    .dashboard h1 { font-size: 1.75rem; margin-bottom: 8px; }
+    .dashboard p.subtitle { color: var(--muted); }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+      margin-bottom: 24px;
+    }
+    .card h3 { font-size: 1.1rem; margin-bottom: 16px; color: var(--accent); }
+    .form-row { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 12px; align-items: end; }
+    .form-row select, .form-row input[type=number] {
+      padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--text); font-size: 0.95rem; font-family: inherit;
+    }
+    .form-row select:focus, .form-row input:focus { outline: none; border-color: var(--accent); }
+
+    .status { padding: 10px 14px; border-radius: 8px; font-size: 0.9rem; margin: 12px 0; }
+    .status.ok { background: rgba(58, 208, 164, 0.15); color: var(--accent-2); border: 1px solid rgba(58, 208, 164, 0.3); }
+    .status.err { background: rgba(255, 107, 107, 0.15); color: var(--danger); border: 1px solid rgba(255, 107, 107, 0.3); }
+
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    tr:hover { background: rgba(255,255,255,0.02); }
+    .key-prefix { font-family: ui-monospace, monospace; color: var(--muted); }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 10px;
+      font-size: 0.8rem; font-weight: 600;
+    }
+    .badge.active { background: rgba(58, 208, 164, 0.15); color: var(--accent-2); }
+    .badge.inactive { background: rgba(255, 107, 107, 0.15); color: var(--danger); }
+    .badge.suspended { background: rgba(255, 200, 87, 0.15); color: #ffc857; }
+
+    .empty { color: var(--muted); padding: 24px; text-align: center; }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    footer .container { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+
+    @media (max-width: 640px) {
+      nav a { display: none; }
+      .form-row { grid-template-columns: 1fr 1fr; }
+      .form-row button { grid-column: 1 / -1; }
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="container">
+      <div class="logo">PS<span>Router</span> <span style="font-size:0.8rem;color:var(--muted);margin-left:8px;">Admin</span></div>
+      <nav>
+        <a href="/" style="margin-left:0;">Website</a>
+      </nav>
+      <a class="btn btn-ghost" id="logout-btn" href="#" style="margin-left:0;">Logout</a>
+    </div>
+  </header>
+
+  <main>
+
+    <!-- Login screen (shown when not authenticated) -->
+    <div id="login-screen" class="login-page">
+      <div class="login-card">
+        <h2>Admin Login</h2>
+        <div id="login-status" class="status" hidden></div>
+        <div class="form-group">
+          <label for="admin-username">Username</label>
+          <input id="admin-username" type="text" placeholder="admin" autocomplete="username">
+        </div>
+        <div class="form-group password-field">
+          <label for="admin-password">Password</label>
+          <div class="password-input">
+            <input id="admin-password" type="password" placeholder="••••••••" autocomplete="current-password">
+            <button type="button" id="toggle-password" class="toggle-password" aria-label="Show password">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            </button>
+          </div>
+        </div>
+        <button id="login-btn" class="btn btn-primary" type="button">Sign in</button>
+      </div>
+    </div>
+
+    <!-- Dashboard (shown when authenticated) -->
+    <div id="dashboard" hidden class="dashboard">
+      <div class="container">
+        <div class="dashboard-header">
+          <div>
+            <h1>Superuser Dashboard</h1>
+            <p class="subtitle">Manage markup and review customer usage.</p>
+          </div>
+          <a class="btn btn-primary" href="/">Back to website</a>
+        </div>
+
+        <!-- Markup settings -->
+        <div class="card">
+          <h3>Markup Configuration</h3>
+          <p style="color:var(--muted);font-size:0.9rem;margin-bottom:16px;">
+            Customer cost = provider price × markup. Change how much margin is added on top of upstream prices.
+          </p>
+          <div id="markup-status" class="status" hidden></div>
+          <div class="form-row">
+            <select id="markup-mode">
+              <option value="percentage">Percentage</option>
+              <option value="dollar">Dollar (per 1M tokens)</option>
+            </select>
+            <input id="markup-value" type="number" step="any" min="0" placeholder="0">
+            <span id="markup-unit" style="color:var(--muted);font-size:0.9rem;">(% of cost)</span>
+            <button id="save-markup" class="btn btn-primary" type="button">Save</button>
+          </div>
+          <p id="markup-updated" style="color:var(--muted);font-size:0.85rem;margin-top:10px;"></p>
+        </div>
+
+        <!-- Customers -->
+        <div class="card">
+          <h3>Customers</h3>
+          <p style="color:var(--muted);font-size:0.9rem;margin-bottom:12px;">All customers and their current monthly usage. Edit, suspend or delete a customer from the Actions column.</p>
+          <div id="customers-status" class="status" hidden></div>
+          <div id="customers-list"></div>
+        </div>
+
+      </div>
+    </div>
+
+  </main>
+
+  <!-- Edit customer dialog -->
+  <div id="edit-modal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="edit-title">
+      <h3 id="edit-title">Edit customer</h3>
+      <div id="edit-status" class="status" hidden></div>
+      <div class="form-group">
+        <label for="edit-email">Email</label>
+        <input id="edit-email" type="email" maxlength="254" autocomplete="off">
+      </div>
+      <div class="form-group">
+        <label for="edit-plan">Plan</label>
+        <select id="edit-plan">
+          <option value="starter">starter</option>
+          <option value="pro">pro</option>
+          <option value="team">team</option>
+        </select>
+      </div>
+      <div class="modal-actions">
+        <button id="edit-cancel" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="edit-save" class="btn btn-primary" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    <div class="container">
+      <span>© PSRouter. Admin area — superuser only.</span>
+      <span></span>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const loginScreen = document.getElementById('login-screen');
+      const dashboard = document.getElementById('dashboard');
+      const loginStatus = document.getElementById('login-status');
+      const logoutBtn = document.getElementById('logout-btn');
+
+      let adminToken = null;
+
+      function setStatus(el, message, isError) {
+        el.textContent = message;
+        el.className = 'status ' + (isError ? 'err' : 'ok');
+        el.hidden = false;
+      }
+
+      function hideStatus(el) { el.hidden = true; }
+
+      async function postJSON(url, body, token) {
+        const headers = { 'content-type': 'application/json' };
+        if (token) headers.authorization = 'Bearer ' + token;
+        const response = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error((data.error && data.error.message) || 'Request failed.');
+        }
+        return data;
+      }
+
+      async function getJSON(url, token) {
+        const headers = {};
+        if (token) headers.authorization = 'Bearer ' + token;
+        const response = await fetch(url, { headers });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error((data.error && data.error.message) || 'Request failed.');
+        }
+        return data;
+      }
+
+      function showDashboard() {
+        loginScreen.hidden = true;
+        dashboard.hidden = false;
+      }
+      function showLogin() {
+        loginScreen.hidden = false;
+        dashboard.hidden = true;
+      }
+
+      // --- Login ---
+      document.getElementById('login-btn').addEventListener('click', async () => {
+        const username = document.getElementById('admin-username').value.trim();
+        const password = document.getElementById('admin-password').value.trim();
+        document.getElementById('login-btn').disabled = true;
+        try {
+          const data = await postJSON('/api/admin/login', { username, password });
+          adminToken = data.token;
+          localStorage.setItem('psr_admin_token', data.token);
+          showDashboard();
+          loadMarkup();
+          loadCustomers();
+        } catch (err) {
+          setStatus(loginStatus, err.message, true);
+        } finally {
+          document.getElementById('login-btn').disabled = false;
+        }
+      });
+
+      // Toggle password visibility
+      const adminPwdInput = document.getElementById('admin-password');
+      const adminToggleBtn = document.getElementById('toggle-password');
+      const eyeOpen = '👁';
+      const eyeClosed = '🙈';
+      adminToggleBtn.textContent = eyeOpen;
+      adminToggleBtn.addEventListener('click', () => {
+        const isPassword = adminPwdInput.type === 'password';
+        adminPwdInput.type = isPassword ? 'text' : 'password';
+        adminToggleBtn.textContent = isPassword ? eyeClosed : eyeOpen;
+        adminToggleBtn.setAttribute('aria-label', isPassword ? 'Hide password' : 'Show password');
+      });
+
+      logoutBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        adminToken = null;
+        localStorage.removeItem('psr_admin_token');
+        showLogin();
+      });
+
+      // --- Markup ---
+      const markupMode = document.getElementById('markup-mode');
+      const markupValue = document.getElementById('markup-value');
+      const markupUnit = document.getElementById('markup-unit');
+      const saveMarkup = document.getElementById('save-markup');
+      const markupStatus = document.getElementById('markup-status');
+      const markupUpdated = document.getElementById('markup-updated');
+
+      markupMode.addEventListener('change', () => {
+        const isDollar = markupMode.value === 'dollar';
+        markupUnit.textContent = isDollar ? '(USD per 1M tokens)' : '(% of cost)';
+        markupValue.placeholder = isDollar ? '0' : '0.3';
+      });
+
+      async function loadMarkup() {
+        try {
+          const j = await getJSON('/api/admin/settings', adminToken);
+          markupMode.value = j.markupMode;
+          markupValue.value = j.markupValue;
+          markupUnit.textContent = j.markupMode === 'dollar' ? '(USD per 1M tokens)' : '(% of cost)';
+          markupUpdated.textContent = j.updatedAt ? 'Last updated: ' + new Date(j.updatedAt).toLocaleString() : '';
+        } catch (err) {
+          if (err.message.includes('401')) {
+            showLogin();
+          }
+        }
+      }
+
+      saveMarkup.addEventListener('click', async () => {
+        const mode = markupMode.value;
+        const value = Number(markupValue.value);
+        if (!Number.isFinite(value) || value < 0) {
+          setStatus(markupStatus, 'Enter a valid non-negative number.', true);
+          return;
+        }
+        saveMarkup.disabled = true;
+        try {
+          const j = await postJSON('/api/admin/settings', { markupMode: mode, markupValue: value }, adminToken);
+          setStatus(markupStatus, 'Markup saved: ' + j.markupMode + ' ' + j.markupValue, false);
+          markupUpdated.textContent = 'Last updated: ' + new Date(j.updatedAt).toLocaleString();
+        } catch (err) {
+          setStatus(markupStatus, err.message, true);
+        } finally {
+          saveMarkup.disabled = false;
+        }
+      });
+
+      // --- Customers ---
+      const customersList = document.getElementById('customers-list');
+      const customersStatus = document.getElementById('customers-status');
+      let customersCache = [];
+
+      // JSON request with the admin token. Throws on HTTP errors.
+      async function adminRequest(method, url, body) {
+        const headers = { authorization: 'Bearer ' + adminToken };
+        if (body !== undefined) headers['content-type'] = 'application/json';
+        const response = await fetch(url, {
+          method,
+          headers,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const err = new Error((data.error && data.error.message) || 'Request failed.');
+          err.status = response.status;
+          throw err;
+        }
+        return data;
+      }
+
+      async function loadCustomers() {
+        try {
+          const j = await getJSON('/api/admin/customers', adminToken);
+          customersCache = j.customers || [];
+          if (!j.customers || j.customers.length === 0) {
+            customersList.innerHTML = '<div class="empty">No customers yet.</div>';
+            return;
+          }
+          const html = `
+            <table>
+              <thead>
+                <tr>
+                  <th>Email</th>
+                  <th>Plan</th>
+                  <th>Status</th>
+                  <th>Key (prefix)</th>
+                  <th>Requests (this month)</th>
+                  <th>Spent</th>
+                  <th>Credit</th>
+                  <th>Remaining</th>
+                  <th>Created</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${j.customers.map(c => `
+                  <tr>
+                    <td>${escapeHtml(c.email)}</td>
+                    <td>${escapeHtml(c.plan)}</td>
+                    <td><span class="badge ${c.status === 'active' ? 'active' : (c.status === 'suspended' ? 'suspended' : 'inactive')}">${escapeHtml(c.status)}</span></td>
+                    <td class="key-prefix">${escapeHtml(c.keyPrefix)}…</td>
+                    <td>${c.requests}</td>
+                    <td>$${c.spentUsd.toFixed(4)}</td>
+                    <td>$${c.monthlyCreditUsd.toFixed(4)}</td>
+                    <td>$${c.remainingUsd.toFixed(4)}</td>
+                    <td>${new Date(c.createdAt).toLocaleString()}</td>
+                    <td>
+                      <button type="button" class="btn btn-ghost table-btn" data-action="edit" data-id="${c.id}">Edit</button>
+                      <button type="button" class="btn btn-ghost table-btn" data-action="suspend" data-id="${c.id}">${c.status === 'suspended' ? 'Activate' : 'Suspend'}</button>
+                      <button type="button" class="btn btn-danger table-btn" data-action="delete" data-id="${c.id}">Delete</button>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          `;
+          customersList.innerHTML = html;
+        } catch (err) {
+          if (err.message.includes('401')) {
+            showLogin();
+          } else {
+            customersList.innerHTML = '<div class="status err">Failed to load customers.</div>';
+          }
+        }
+      }
+
+      function showCustomersMessage(message, isError) {
+        setStatus(customersStatus, message, isError);
+        setTimeout(() => hideStatus(customersStatus), 4000);
+      }
+
+      // Row actions: edit, suspend/activate, delete.
+      customersList.addEventListener('click', async (event) => {
+        const button = event.target.closest('button[data-action]');
+        if (!button) return;
+        const id = Number(button.dataset.id);
+        const customer = customersCache.find(c => c.id === id);
+        if (!customer) return;
+
+        if (button.dataset.action === 'edit') {
+          openEditDialog(customer);
+          return;
+        }
+
+        if (button.dataset.action === 'suspend') {
+          const suspend = customer.status !== 'suspended';
+          const question = suspend
+            ? `Suspend ${customer.email}? Their API key will stop working and they will be logged out.`
+            : `Reactivate ${customer.email}? Their API key will work again.`;
+          if (!window.confirm(question)) return;
+          button.disabled = true;
+          try {
+            await adminRequest('PATCH', '/api/admin/customers/' + id, { status: suspend ? 'suspended' : 'active' });
+            showCustomersMessage((suspend ? 'Suspended ' : 'Reactivated ') + customer.email + '.', false);
+            await loadCustomers();
+          } catch (err) {
+            if (err.status === 401) return showLogin();
+            showCustomersMessage(err.message, true);
+            button.disabled = false;
+          }
+          return;
+        }
+
+        if (button.dataset.action === 'delete') {
+          if (!window.confirm(`Delete ${customer.email} permanently? Their API key and usage history will be removed. This cannot be undone.`)) return;
+          button.disabled = true;
+          try {
+            await adminRequest('DELETE', '/api/admin/customers/' + id);
+            showCustomersMessage('Deleted ' + customer.email + '.', false);
+            await loadCustomers();
+          } catch (err) {
+            if (err.status === 401) return showLogin();
+            showCustomersMessage(err.message, true);
+            button.disabled = false;
+          }
+        }
+      });
+
+      // Edit dialog
+      const editModal = document.getElementById('edit-modal');
+      const editEmail = document.getElementById('edit-email');
+      const editPlan = document.getElementById('edit-plan');
+      const editStatus = document.getElementById('edit-status');
+      const editSave = document.getElementById('edit-save');
+      let editingId = null;
+
+      function openEditDialog(customer) {
+        editingId = customer.id;
+        editEmail.value = customer.email;
+        editPlan.value = customer.plan;
+        hideStatus(editStatus);
+        editModal.hidden = false;
+        editEmail.focus();
+      }
+
+      function closeEditDialog() {
+        editModal.hidden = true;
+        editingId = null;
+      }
+
+      document.getElementById('edit-cancel').addEventListener('click', closeEditDialog);
+      editModal.addEventListener('click', (event) => {
+        if (event.target === editModal) closeEditDialog();
+      });
+
+      editSave.addEventListener('click', async () => {
+        const email = editEmail.value.trim();
+        if (!email) {
+          setStatus(editStatus, 'Email is required.', true);
+          return;
+        }
+        editSave.disabled = true;
+        try {
+          await adminRequest('PATCH', '/api/admin/customers/' + editingId, { email, plan: editPlan.value });
+          closeEditDialog();
+          showCustomersMessage('Customer updated.', false);
+          await loadCustomers();
+        } catch (err) {
+          if (err.status === 401) return showLogin();
+          setStatus(editStatus, err.message, true);
+        } finally {
+          editSave.disabled = false;
+        }
+      });
+
+      function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      }
+
+      // --- Init ---
+      const stored = localStorage.getItem('psr_admin_token');
+      if (stored) {
+        adminToken = stored;
+        // Verify token is still valid by loading settings
+        loadMarkup().then(() => {
+          showDashboard();
+          loadCustomers();
+        }).catch(() => {
+          adminToken = null;
+          localStorage.removeItem('psr_admin_token');
+          showLogin();
+        });
+      } else {
+        showLogin();
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "models": [
+    { "provider": "openai", "match": "", "inputPerMTok": 10, "outputPerMTok": 10 },
+    { "provider": "openrouter", "match": "", "inputPerMTok": 10, "outputPerMTok": 10 },
+    { "provider": "huggingface", "match": "", "inputPerMTok": 10, "outputPerMTok": 10 }
+  ]
+}
