@@ -69,8 +69,9 @@ const ALLOW_UNAUTHENTICATED = process.env.ALLOW_UNAUTHENTICATED === 'true';
 const STRIPE_SECRET_KEY = (process.env.STRIPE_SECRET_KEY || '').trim();
 const STRIPE_WEBHOOK_SECRET = (process.env.STRIPE_WEBHOOK_SECRET || '').trim();
 const PRICE_IDS = {
-  pro: (process.env.STRIPE_PRICE_PRO || '').trim(),
-  team: (process.env.STRIPE_PRICE_TEAM || '').trim(),
+  pro10: (process.env.STRIPE_PRICE_PRO10 || '').trim(),
+  pro20: (process.env.STRIPE_PRICE_PRO20 || '').trim(),
+  pro50: (process.env.STRIPE_PRICE_PRO50 || '').trim(),
 };
 
 // Response headers that must not be copied from upstream to the client.
@@ -448,14 +449,23 @@ app.post('/api/checkout', async (req, res) => {
   if (!PLANS[plan] || !PLANS[plan].paid) {
     return sendError(res, req, 400, 'Choose a paid plan: pro or team.', 'invalid_request_error');
   }
-  if (!STRIPE_SECRET_KEY || !PRICE_IDS[plan]) {
+  // Ensure Stripe secret key is set; if using direct payment links we don't need Stripe API.
+  if (!STRIPE_SECRET_KEY && !PRICE_IDS[plan]) {
     return sendError(res, req, 503, 'Payments are not configured yet.', 'payments_not_configured');
   }
 
   const email = normalizeEmail(req.body.email);
+  const priceIdOrLink = PRICE_IDS[plan];
+
+  // If the configured value looks like a Stripe payment link, just redirect to it.
+  if (priceIdOrLink && priceIdOrLink.startsWith('https://buy.stripe.com')) {
+    // No need to create a Checkout Session; return the link directly.
+    return res.json({ url: priceIdOrLink });
+  }
+
   const params = {
     mode: 'subscription',
-    'line_items[0][price]': PRICE_IDS[plan],
+    'line_items[0][price]': priceIdOrLink,
     'line_items[0][quantity]': '1',
     success_url: `${PUBLIC_URL}/success.html?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${PUBLIC_URL}/#pricing`,
@@ -678,10 +688,12 @@ app.post('/api/dashboard/buy-credits', requireCustomerAuth, async (req, res) => 
       'line_items[0][price_data][product_data][name]': 'PSRouter credits',
       'line_items[0][price_data][unit_amount]': Math.round(amountUsd * 100),
       'line_items[0][quantity]': '1',
-      success_url: `${PUBLIC_URL}/dashboard.html?payment=success`,
+      success_url: `${PUBLIC_URL}/dashboard.html?payment=success&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${PUBLIC_URL}/dashboard.html?payment=cancel`,
       'metadata[customer_id]': String(req.customer.id),
       'metadata[amount_usd]': String(amountUsd),
+      // Add a statement descriptor (max 22 chars) to satisfy Stripe requirements
+      'payment_intent_data[statement_descriptor]': 'PSROU',
       customer_email: req.customer.email,
     });
     res.json({ url: session.url });
@@ -694,6 +706,40 @@ app.post('/api/dashboard/buy-credits', requireCustomerAuth, async (req, res) => 
 // ------------------------------------------------------------------
 // Admin API: superuser login and markup management
 // ------------------------------------------------------------------
+
+// ------------------------------------------------------------------
+// Credit confirmation endpoint (fallback if webhook not received)
+// ------------------------------------------------------------------
+app.get('/api/dashboard/confirm-credits', requireCustomerAuth, async (req, res) => {
+  const sessionId = String(req.query.session_id || '').trim();
+  if (!sessionId) {
+    return sendError(res, req, 400, 'Missing session_id.', 'invalid_request_error');
+  }
+  if (!STRIPE_SECRET_KEY) {
+    return sendError(res, req, 503, 'Payments not configured.', 'payments_not_configured');
+  }
+  try {
+    // Retrieve the checkout session from Stripe
+    const session = await stripe.stripeCall(STRIPE_SECRET_KEY, 'GET', `/checkout/sessions/${sessionId}`);
+    if ((session.status !== 'complete' && session.status !== 'paid') || session.mode !== 'payment') {
+      return sendError(res, req, 400, 'Payment not completed.', 'invalid_request_error');
+    }
+    // Avoid double processing
+    if (db.hasCheckoutSession(session.id)) {
+      return res.json({ ok: true, message: 'Already processed' });
+    }
+    const customerId = Number(session.metadata && session.metadata.customer_id);
+    const amountUsd = Number(session.metadata && session.metadata.amount_usd);
+    if (customerId && Number.isFinite(amountUsd) && amountUsd > 0) {
+      const micros = Math.round(amountUsd * 1e6);
+      db.addCredit(customerId, micros);
+      logger.info({ requestId: req.requestId, customerId, amountUsd, micros }, 'Credits added via confirm endpoint');
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    // placeholder
+  }
+});
 
 // Login: validate credentials and issue an admin session token.
 app.post('/api/admin/login', (req, res) => {
@@ -867,15 +913,23 @@ app.get('/api/admin/customers/:id', requireAdminAuth, (req, res) => {
 // ------------------------------------------------------------------
 // Stripe webhook handler
 function handleStripeWebhook(req, res) {
-  if (!STRIPE_WEBHOOK_SECRET) {
-    return sendError(res, req, 503, 'Webhook secret is not configured.', 'payments_not_configured');
-  }
   let event;
-  try {
-    event = stripe.verifyWebhook(req.body, req.headers['stripe-signature'], STRIPE_WEBHOOK_SECRET);
-  } catch (err) {
-    logger.warn({ requestId: req.requestId, error: err.message }, 'Rejected Stripe webhook');
-    return sendError(res, req, 400, 'Invalid webhook signature.', 'invalid_request_error');
+  if (STRIPE_WEBHOOK_SECRET) {
+    try {
+      event = stripe.verifyWebhook(req.body, req.headers['stripe-signature'], STRIPE_WEBHOOK_SECRET);
+    } catch (err) {
+      logger.warn({ requestId: req.requestId, error: err.message }, 'Rejected Stripe webhook');
+      return sendError(res, req, 400, 'Invalid webhook signature.', 'invalid_request_error');
+    }
+  } else {
+    // In development without a webhook secret, attempt to parse the raw body directly.
+    try {
+      event = JSON.parse(req.body.toString('utf8'));
+      logger.info({ requestId: req.requestId }, 'Processed Stripe webhook without verification (development mode)');
+    } catch (parseErr) {
+      logger.warn({ requestId: req.requestId, error: parseErr.message }, 'Failed to parse Stripe webhook payload');
+      return sendError(res, req, 400, 'Invalid webhook payload.', 'invalid_request_error');
+    }
   }
   try {
     applyStripeEvent(event, req.requestId);

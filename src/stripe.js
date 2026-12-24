@@ -58,4 +58,4 @@ function verifyWebhook(payload, header, secret, toleranceSeconds = 300) {
   return JSON.parse(payload.toString('utf8'));
 }
 
-module.exports = { createCheckoutSession, verifyWebhook };
+module.exports = { createCheckoutSession, verifyWebhook, stripeCall };

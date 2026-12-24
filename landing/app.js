@@ -137,6 +137,25 @@
     });
   });
 
+  // Credit purchase buttons on the pricing page
+  document.querySelectorAll('.credit-buy').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const amount = Number(btn.dataset.amount);
+      const email = emailInput.value.trim();
+      btn.disabled = true;
+      try {
+        const data = await postJSON('/api/dashboard/buy-credits', { amountUsd: amount });
+        if (data && data.url) {
+          window.location.href = data.url;
+        }
+      } catch (err) {
+        setStatus(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
   document.getElementById('copy-endpoint').addEventListener('click', async () => {
     const text = document.getElementById('endpoint-text').textContent;
     try {

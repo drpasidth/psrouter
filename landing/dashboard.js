@@ -18,8 +18,7 @@
     usageCredit: document.getElementById('usage-credit'),
     usageRemaining: document.getElementById('usage-remaining'),
     buyStatus: document.getElementById('buy-status'),
-    buyAmount: document.getElementById('buy-amount'),
-    buyBtn: document.getElementById('buy-credits-btn'),
+
     apiKeysStatus: document.getElementById('api-keys-status'),
     apiKeysList: document.getElementById('api-keys-list'),
     createKeyBtn: document.getElementById('create-key-btn'),
@@ -241,26 +240,29 @@
   }
 
   // --- Buy credits ---
-  els.buyBtn.addEventListener('click', async () => {
-    const amount = Number(els.buyAmount.value);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      setStatus(els.buyStatus, 'Enter a valid amount.', true);
-      return;
-    }
-    els.buyBtn.disabled = true;
-    try {
-      const data = await fetchJSON('/api/dashboard/buy-credits', {
-        method: 'POST',
-        body: { amountUsd: amount },
-      });
-      if (data && data.url) {
-        window.location.href = data.url;
+  // Credit purchase buttons
+  document.querySelectorAll('.credit-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const amount = Number(btn.dataset.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        setStatus(els.buyStatus, 'Invalid amount.', true);
+        return;
       }
-    } catch (err) {
-      setStatus(els.buyStatus, err.message, true);
-    } finally {
-      els.buyBtn.disabled = false;
-    }
+      btn.disabled = true;
+      try {
+        const data = await fetchJSON('/api/dashboard/buy-credits', {
+          method: 'POST',
+          body: { amountUsd: amount },
+        });
+        if (data && data.url) {
+          window.location.href = data.url;
+        }
+      } catch (err) {
+        setStatus(els.buyStatus, err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
   });
 
   // --- Create API key ---
@@ -349,6 +351,24 @@
 
   // --- Init ---
   showSection(currentSection());
-  loadDashboard();
+  // If redirected from Stripe after buying credits, confirm the purchase.
+  (function(){
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('payment') === 'success' && params.get('session_id')) {
+      fetch('/api/dashboard/confirm-credits?session_id=' + encodeURIComponent(params.get('session_id')))
+        .then(() => {
+          // Clean URL to avoid re-running on refresh
+          const clean = window.location.pathname;
+          window.history.replaceState({}, '', clean);
+          loadDashboard();
+        })
+        .catch(() => {
+          // ignore errors; dashboard will show old credits
+          loadDashboard();
+        });
+    } else {
+      loadDashboard();
+    }
+  })();
   loadApiKeys();
 })();

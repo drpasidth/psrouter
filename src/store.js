@@ -13,6 +13,10 @@ const { envNumber, usdToMicros } = require('./util');
 // monthlyCreditMicros: model usage (at customer prices) allowed per calendar month.
 const PLANS = {
   starter: { paid: false, monthlyCreditMicros: usdToMicros(envNumber('STARTER_MONTHLY_CREDIT_USD', 0.5)) },
+  pro10: { paid: true, monthlyCreditMicros: usdToMicros(envNumber('PRO10_MONTHLY_CREDIT_USD', 10)) },
+  pro20: { paid: true, monthlyCreditMicros: usdToMicros(envNumber('PRO20_MONTHLY_CREDIT_USD', 20)) },
+  pro50: { paid: true, monthlyCreditMicros: usdToMicros(envNumber('PRO50_MONTHLY_CREDIT_USD', 50)) },
+  // keep old names for backward compatibility if needed
   pro: { paid: true, monthlyCreditMicros: usdToMicros(envNumber('PRO_MONTHLY_CREDIT_USD', 10)) },
   team: { paid: true, monthlyCreditMicros: usdToMicros(envNumber('TEAM_MONTHLY_CREDIT_USD', 50)) },
 };
