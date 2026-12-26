@@ -664,8 +664,8 @@
     {
       "provider": "openrouter",
       "match": "~unbiased/pareto-latest",
-      "inputPerMTok": -1000000,
-      "outputPerMTok": -1000000
+      "inputPerMTok": 0,
+      "outputPerMTok": 0
     },
     {
       "provider": "openrouter",
@@ -2884,44 +2884,44 @@
     {
       "provider": "openrouter",
       "match": "openrouter/auto",
-      "inputPerMTok": -1000000,
-      "outputPerMTok": -1000000
+      "inputPerMTok": 0,
+      "outputPerMTok": 0
     },
     {
       "provider": "openrouter",
       "match": "openrouter/auto-code",
-      "inputPerMTok": -1000000,
-      "outputPerMTok": -1000000
+      "inputPerMTok": 0,
+      "outputPerMTok": 0
     },
     {
       "provider": "openrouter",
       "match": "typesafe/jev-router",
-      "inputPerMTok": -1000000,
-      "outputPerMTok": -1000000
+      "inputPerMTok": 0,
+      "outputPerMTok": 0
     },
     {
       "provider": "openrouter",
       "match": "nvidia/switchyard",
-      "inputPerMTok": -1000000,
-      "outputPerMTok": -1000000
+      "inputPerMTok": 0,
+      "outputPerMTok": 0
     },
     {
       "provider": "openrouter",
       "match": "openrouter/auto-beta",
-      "inputPerMTok": -1000000,
-      "outputPerMTok": -1000000
+      "inputPerMTok": 0,
+      "outputPerMTok": 0
     },
     {
       "provider": "openrouter",
       "match": "openrouter/fusion",
-      "inputPerMTok": -1000000,
-      "outputPerMTok": -1000000
+      "inputPerMTok": 0,
+      "outputPerMTok": 0
     },
     {
       "provider": "openrouter",
       "match": "openrouter/pareto-code",
-      "inputPerMTok": -1000000,
-      "outputPerMTok": -1000000
+      "inputPerMTok": 0,
+      "outputPerMTok": 0
     },
     {
       "provider": "openrouter",
@@ -2932,8 +2932,8 @@
     {
       "provider": "openrouter",
       "match": "openrouter/bodybuilder",
-      "inputPerMTok": -1000000,
-      "outputPerMTok": -1000000
+      "inputPerMTok": 0,
+      "outputPerMTok": 0
     },
     {
       "provider": "openrouter",
