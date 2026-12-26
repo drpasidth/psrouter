@@ -40,6 +40,7 @@ function openStore(file) {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL;');
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS customers (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -96,6 +97,10 @@ function openStore(file) {
   if (!columns.includes('spent_micros')) {
     db.exec('ALTER TABLE customers ADD COLUMN spent_micros INTEGER NOT NULL DEFAULT 0');
   }
+  // Purchased credit. Carries over month to month (unlike the plan allowance, which resets).
+  if (!columns.includes('credit_micros')) {
+    db.exec('ALTER TABLE customers ADD COLUMN credit_micros INTEGER NOT NULL DEFAULT 0');
+  }
   if (!columns.includes('password_hash')) {
     db.exec('ALTER TABLE customers ADD COLUMN password_hash TEXT');
     db.exec('ALTER TABLE customers ADD COLUMN password_salt TEXT');
@@ -136,7 +141,8 @@ function openStore(file) {
     insertPendingRegistration: db.prepare('INSERT OR REPLACE INTO pending_registrations (session_id, data, created_at) VALUES (?, ?, ?)'),
     pendingRegistrationBySession: db.prepare('SELECT data, created_at FROM pending_registrations WHERE session_id = ?'),
     deletePendingRegistration: db.prepare('DELETE FROM pending_registrations WHERE session_id = ?'),
-    addCredit: db.prepare('UPDATE customers SET spent_micros = MAX(0, spent_micros - ?) WHERE id = ?'),
+    addCredit: db.prepare('UPDATE customers SET credit_micros = credit_micros + ? WHERE id = ?'),
+    spendCredit: db.prepare('UPDATE customers SET credit_micros = MAX(0, credit_micros - ?) WHERE id = ?'),
     insertLead: db.prepare(`INSERT INTO leads (email, plan, source, created_at, name, company, address, tax_id, phone, use_case, consent_version)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     listCustomers: db.prepare(`SELECT id, email, plan, status, key_prefix, usage_month, usage_count, spent_micros, created_at
@@ -183,9 +189,8 @@ function openStore(file) {
       return row && row.status === 'active' ? row : null;
     },
 
-    // Reserves micros of this month's credit before a request runs.
-    // Synchronous, so concurrent requests in this process cannot overspend.
-    // Fails if the credit is already used up or if the reservation would exceed it.
+    // Reserves micros before a request runs. Uses the monthly allowance first,
+    // then purchased credit. Synchronous, so concurrent requests cannot overspend.
     reserveCredit(customerId, micros) {
       const row = s.customerById.get(customerId);
       if (!row) return { ok: false, spentMicros: 0, allowanceMicros: 0 };
@@ -194,29 +199,54 @@ function openStore(file) {
       const spent = sameMonth ? row.spent_micros : 0;
       const count = sameMonth ? row.usage_count : 0;
       const allowance = allowanceFor(row.plan);
-      if (spent >= allowance || spent + micros > allowance) {
+      const credit = row.credit_micros || 0;
+      const freeLeft = Math.max(0, allowance - spent);
+      if (micros > freeLeft + credit) {
         return { ok: false, spentMicros: spent, allowanceMicros: allowance };
       }
-      s.setUsage.run(month, spent + micros, count + 1, customerId);
-      return { ok: true, spentMicros: spent + micros, allowanceMicros: allowance };
+      const fromAllowance = Math.min(micros, freeLeft);
+      const fromCredit = micros - fromAllowance;
+      s.setUsage.run(month, spent + fromAllowance, count + 1, customerId);
+      if (fromCredit > 0) s.spendCredit.run(fromCredit, customerId);
+      return { ok: true, spentMicros: spent + fromAllowance, allowanceMicros: allowance };
     },
 
-    // Replaces the reserved amount with the actual cost (refunds the difference).
+    // Replaces the reserved amount with the actual cost.
+    // Refunds return to monthly usage first, then to purchased credit.
     settleCredit(customerId, reservedMicros, actualMicros) {
       const delta = actualMicros - reservedMicros;
-      if (delta !== 0) s.addSpend.run(delta, customerId);
+      if (delta === 0) return;
+      const row = s.customerById.get(customerId);
+      if (!row) return;
+      const spent = row.usage_month === currentMonth() ? row.spent_micros : 0;
+      if (delta < 0) {
+        const refund = -delta;
+        const fromSpent = Math.min(refund, spent);
+        if (fromSpent > 0) s.addSpend.run(-fromSpent, customerId);
+        if (refund > fromSpent) s.addCredit.run(refund - fromSpent, customerId);
+        return;
+      }
+      const freeLeft = Math.max(0, allowanceFor(row.plan) - spent);
+      const fromAllowance = Math.min(delta, freeLeft);
+      if (fromAllowance > 0) s.addSpend.run(fromAllowance, customerId);
+      if (delta > fromAllowance) s.spendCredit.run(delta - fromAllowance, customerId);
     },
 
     getUsage(customerId) {
       const row = s.customerById.get(customerId);
       const month = currentMonth();
       const sameMonth = row.usage_month === month;
+      const allowance = allowanceFor(row.plan);
+      const spent = sameMonth ? row.spent_micros : 0;
+      const credit = row.credit_micros || 0;
       return {
         plan: row.plan,
         month,
         requests: sameMonth ? row.usage_count : 0,
-        spentMicros: sameMonth ? row.spent_micros : 0,
-        allowanceMicros: allowanceFor(row.plan),
+        spentMicros: spent,
+        allowanceMicros: allowance,
+        creditMicros: credit,
+        remainingMicros: Math.max(0, allowance - spent) + credit,
       };
     },
 

@@ -89,7 +89,13 @@ if (!PROVIDERS[DEFAULT_PROVIDER]) {
   process.exit(1);
 }
 
-const db = openStore(DATABASE_PATH);
+let db;
+if (process.env.PGHOST) {
+  // Remote PostgreSQL store – uses the same API as the SQLite store
+  db = require('./src/pgstore');
+} else {
+  db = openStore(DATABASE_PATH);
+}
 
 // ------------------------------------------------------------------
 // Superuser (admin) configuration
@@ -240,10 +246,11 @@ app.use(helmet({ contentSecurityPolicy: false }));
 app.use(helmet.contentSecurityPolicy({
   directives: {
     defaultSrc: ["'self'"],
-    scriptSrc: ["'self'", "'unsafe-inline'"],
+    // static.cloudflareinsights.com: Cloudflare Web Analytics beacon injected by the proxy
+    scriptSrc: ["'self'", "'unsafe-inline'", 'https://static.cloudflareinsights.com'],
     styleSrc: ["'self'", "'unsafe-inline'"],
     imgSrc: ["'self'", 'data:'],
-    connectSrc: ["'self'"],
+    connectSrc: ["'self'", 'https://cloudflareinsights.com'],
   },
 }));
 app.use(cors());
@@ -465,6 +472,8 @@ app.post('/api/checkout', async (req, res) => {
 
   const params = {
     mode: 'subscription',
+    'payment_method_types[0]': 'card',
+    'payment_method_options[card][request_three_d_secure]': 'any',
     'line_items[0][price]': priceIdOrLink,
     'line_items[0][quantity]': '1',
     success_url: `${PUBLIC_URL}/success.html?session_id={CHECKOUT_SESSION_ID}`,
@@ -509,7 +518,8 @@ app.get('/api/usage', requireClientAuth, (req, res) => {
     requests: u.requests,
     spentUsd: microsToUsd(u.spentMicros),
     monthlyCreditUsd: microsToUsd(u.allowanceMicros),
-    remainingUsd: microsToUsd(Math.max(0, u.allowanceMicros - u.spentMicros)),
+    purchasedCreditUsd: microsToUsd(u.creditMicros),
+    remainingUsd: microsToUsd(u.remainingMicros),
   });
 });
 
@@ -632,7 +642,8 @@ app.get('/api/dashboard', requireCustomerAuth, (req, res) => {
     requests: u.requests,
     spentUsd: microsToUsd(u.spentMicros),
     monthlyCreditUsd: microsToUsd(u.allowanceMicros),
-    remainingUsd: microsToUsd(Math.max(0, u.allowanceMicros - u.spentMicros)),
+    purchasedCreditUsd: microsToUsd(u.creditMicros),
+    remainingUsd: microsToUsd(u.remainingMicros),
     apiKeyPrefix: keyPrefix,
     status: req.customer.status,
     email: req.customer.email,
@@ -810,7 +821,8 @@ function customerSummary(c) {
     requests: c.usage_count,
     spentUsd: microsToUsd(c.spent_micros),
     monthlyCreditUsd: microsToUsd(allowanceFor(c.plan)),
-    remainingUsd: microsToUsd(Math.max(0, allowanceFor(c.plan) - c.spent_micros)),
+    purchasedCreditUsd: microsToUsd(c.credit_micros || 0),
+    remainingUsd: microsToUsd(Math.max(0, allowanceFor(c.plan) - c.spent_micros) + (c.credit_micros || 0)),
     createdAt: c.created_at,
   };
 }
@@ -905,7 +917,8 @@ app.get('/api/admin/customers/:id', requireAdminAuth, (req, res) => {
     requests,
     spentUsd: microsToUsd(spent),
     monthlyCreditUsd: microsToUsd(allowance),
-    remainingUsd: microsToUsd(Math.max(0, allowance - spent)),
+    purchasedCreditUsd: microsToUsd(row.credit_micros || 0),
+    remainingUsd: microsToUsd(Math.max(0, allowance - spent) + (row.credit_micros || 0)),
     createdAt: row.created_at,
   });
 });

@@ -195,8 +195,10 @@
 
     els.accountEmail.textContent = data.email;
     els.accountPlan.textContent = data.plan;
-    els.creditsAmount.textContent = '$' + data.monthlyCreditUsd.toFixed(2);
-    els.creditsSub.textContent = data.plan.charAt(0).toUpperCase() + data.plan.slice(1) + ' plan';
+    els.creditsAmount.textContent = '$' + Number(data.remainingUsd).toFixed(2);
+    const purchased = Number(data.purchasedCreditUsd) || 0;
+    els.creditsSub.textContent = data.plan.charAt(0).toUpperCase() + data.plan.slice(1) + ' plan'
+      + (purchased > 0 ? ' · includes $' + purchased.toFixed(2) + ' purchased credit' : '');
     els.usageRequests.textContent = data.requests;
     els.usageSpent.textContent = '$' + data.spentUsd.toFixed(4);
     els.usageCredit.textContent = '$' + data.monthlyCreditUsd.toFixed(2);
