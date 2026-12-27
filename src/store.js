@@ -112,9 +112,17 @@ function openStore(file) {
   }
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS customers_username ON customers (username)');
 
-  // Model the customer picked in the dashboard (used when a request does not name a model).
+  // Legacy single-model columns (kept so older databases can be migrated to allowed_models).
   if (!columns.includes('selected_provider')) db.exec('ALTER TABLE customers ADD COLUMN selected_provider TEXT');
   if (!columns.includes('selected_model')) db.exec('ALTER TABLE customers ADD COLUMN selected_model TEXT');
+
+  // Models the account's API key may use: JSON list of { provider, model }.
+  if (!columns.includes('allowed_models')) {
+    db.exec('ALTER TABLE customers ADD COLUMN allowed_models TEXT');
+    // Carry over the single model picked before multi-select existed.
+    db.exec(`UPDATE customers SET allowed_models = json_array(json_object('provider', selected_provider, 'model', selected_model))
+      WHERE selected_model IS NOT NULL`);
+  }
 
   // Leads created before the signup form lack the profile columns.
   const leadColumns = db.prepare('PRAGMA table_info(leads)').all().map((c) => c.name);
@@ -303,9 +311,9 @@ function openStore(file) {
       s.addCredit.run(micros, customerId);
     },
 
-    // Saves the model the customer selected. Pass nulls to clear it.
-    setSelectedModel(customerId, provider, model) {
-      db.prepare('UPDATE customers SET selected_provider = ?, selected_model = ? WHERE id = ?').run(provider, model, customerId);
+    // Saves the list of models the account's API key may use (replaces the whole list).
+    setAllowedModels(customerId, models) {
+      db.prepare('UPDATE customers SET allowed_models = ? WHERE id = ?').run(JSON.stringify(models), customerId);
     },
 
     // Returns the key once, then deletes it. Returns null if missing or expired.

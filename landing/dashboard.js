@@ -117,19 +117,20 @@ let modelQuery = '';
                 const arrow = modelSort.key === c.key ? (modelSort.dir === 1 ? ' ▲' : ' ▼') : '';
                 return `<th data-sort="${c.key}" style="cursor:pointer;user-select:none;">${c.label}${arrow}</th>`;
               }).join('');
-              const sel = dashboardData && dashboardData.selectedModel;
+              const selected = (dashboardData && dashboardData.selectedModels) || [];
+              const isSelected = (m) => selected.some((s) => s.provider === m.provider && s.model === m.match);
               const rows = sorted.length === 0
                 ? `<tr><td colspan="5" class="empty">No models match "${esc(modelQuery)}".</td></tr>`
                 : sorted.map((m) => {
-                const isSel = !!(sel && sel.provider === m.provider && sel.model === m.match);
+                const isSel = isSelected(m);
                 const btn = m.match
-                  ? `<button type="button" class="btn ${isSel ? 'btn-primary' : ''}" data-select-provider="${esc(m.provider)}" data-select-model="${esc(m.match)}" ${isSel ? 'disabled' : ''}>${isSel ? 'Selected' : 'Select'}</button>`
+                  ? `<button type="button" class="btn ${isSel ? 'btn-primary' : ''}" data-select-provider="${esc(m.provider)}" data-select-model="${esc(m.match)}">${isSel ? 'Selected' : 'Select'}</button>`
                   : '—';
                 return `<tr><td>${esc(m.provider)}</td><td>${esc(m.match)}</td><td>${price(m.inputPerMTok)}</td><td>${price(m.outputPerMTok)}</td><td>${btn}</td></tr>`;
               }).join('');
-              const selNote = sel
-                ? `Selected: ${sel.provider}:${sel.model}. Used when a request does not name a model.`
-                : 'Select a model. It is used when a request does not name a model.';
+              const selNote = selected.length
+                ? `Your API key can use ${selected.length} model${selected.length === 1 ? '' : 's'}: ${selected.map((s) => esc(s.model)).join(', ')}. Requests for other models are refused. Click Selected to remove a model.`
+                : 'No models are enabled for your API key yet. Click Select on the models you want to allow.';
               const search = `<input id="model-search" type="search" placeholder="Search model or provider..." value="${esc(modelQuery)}" style="width:100%;max-width:360px;padding:10px 14px;margin-bottom:12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:0.95rem;">`;
               const count = `<div style="color:var(--muted);font-size:0.85rem;margin-bottom:8px;">Showing ${sorted.length} of ${modelsData.length} models</div>`;
               return search + count + `<table><thead><tr>${head}<th>Select</th></tr></thead><tbody>${rows}</tbody></table>` + note(selNote);
@@ -433,18 +434,22 @@ let modelQuery = '';
     }
   });
 
-  // --- Select a model from the Models tab ---
+  // --- Select / remove a model for this API key (Models tab) ---
   document.addEventListener('click', async (e) => {
     const btn = e.target.closest && e.target.closest('button[data-select-model]');
-    if (!btn) return;
+    if (!btn || !dashboardData) return;
+    const provider = btn.dataset.selectProvider;
+    const model = btn.dataset.selectModel;
+    const current = dashboardData.selectedModels || [];
+    const isSel = current.some((s) => s.provider === provider && s.model === model);
+    const next = isSel
+      ? current.filter((s) => !(s.provider === provider && s.model === model))
+      : current.concat([{ provider, model }]);
     btn.disabled = true;
     try {
-      const data = await fetchJSON('/api/dashboard/model', {
-        method: 'PUT',
-        body: { provider: btn.dataset.selectProvider, model: btn.dataset.selectModel },
-      });
-      if (data && dashboardData) {
-        dashboardData.selectedModel = data.selectedModel;
+      const data = await fetchJSON('/api/dashboard/models', { method: 'PUT', body: { models: next } });
+      if (data) {
+        dashboardData.selectedModels = data.selectedModels;
         renderDetail();
       }
     } catch (err) {

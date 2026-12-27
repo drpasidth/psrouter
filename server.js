@@ -320,6 +320,17 @@ function requireClientAuth(req, res, next) {
 // Provider resolution
 // Priority: x-provider header > "<provider>:" model prefix > DEFAULT_PROVIDER
 // ------------------------------------------------------------
+// Models the account's API key may use, as [{ provider, model }]. Set in the dashboard.
+function allowedModelsOf(customer) {
+  if (!customer || !customer.allowed_models) return [];
+  try {
+    const list = JSON.parse(customer.allowed_models);
+    return Array.isArray(list) ? list.filter((m) => m && m.provider && m.model) : [];
+  } catch (err) {
+    return [];
+  }
+}
+
 function resolveProvider(req, payload) {
   const headerValue = req.headers['x-provider'];
   if (headerValue !== undefined) {
@@ -647,9 +658,7 @@ app.get('/api/dashboard', requireCustomerAuth, (req, res) => {
     purchasedCreditUsd: microsToUsd(u.creditMicros),
     remainingUsd: microsToUsd(u.remainingMicros),
     apiKeyPrefix: keyPrefix,
-    selectedModel: req.customer.selected_model
-      ? { provider: req.customer.selected_provider, model: req.customer.selected_model }
-      : null,
+    selectedModels: allowedModelsOf(req.customer),
     status: req.customer.status,
     email: req.customer.email,
     createdAt: req.customer.created_at,
@@ -679,23 +688,31 @@ app.get('/api/models', requireCustomerAuth, (req, res) => {
   res.json({ models });
 });
 
-// Select a model from the catalog (any member, any plan). Used when a request does not name a model.
-// Body: { provider, model }. Send nulls to clear the selection.
-app.put('/api/dashboard/model', requireCustomerAuth, (req, res) => {
-  const body = req.body || {};
-  const provider = body.provider ? String(body.provider).trim().toLowerCase() : null;
-  const model = body.model ? String(body.model).trim() : null;
-  if (!provider && !model) {
-    db.setSelectedModel(req.customer.id, null, null);
-    return res.json({ selectedModel: null });
+// Set the models this account's API key may use. Replaces the whole list.
+// Body: { models: [{ provider, model }, ...] }. Every entry must come from the model catalog.
+// An empty list means the key can use no models.
+app.put('/api/dashboard/models', requireCustomerAuth, (req, res) => {
+  const input = req.body && req.body.models;
+  if (!Array.isArray(input) || input.length > 200) {
+    return sendError(res, req, 400, 'Send "models" as a list of { provider, model } (at most 200).', 'invalid_request_error');
   }
   const catalog = require('./config/model-prices.json').models || [];
-  const entry = catalog.find((m) => m.provider === provider && m.match && m.match === model);
-  if (!entry) {
-    return sendError(res, req, 400, 'Choose a model from the model list.', 'invalid_request_error');
+  const seen = new Set();
+  const models = [];
+  for (const item of input) {
+    const provider = item && item.provider ? String(item.provider).trim().toLowerCase() : '';
+    const model = item && item.model ? String(item.model).trim() : '';
+    if (!catalog.some((m) => m.provider === provider && m.match === model)) {
+      return sendError(res, req, 400, 'Choose models from the model list.', 'invalid_request_error');
+    }
+    const id = provider + ':' + model;
+    if (!seen.has(id)) {
+      seen.add(id);
+      models.push({ provider, model });
+    }
   }
-  db.setSelectedModel(req.customer.id, provider, model);
-  res.json({ selectedModel: { provider, model } });
+  db.setAllowedModels(req.customer.id, models);
+  res.json({ selectedModels: models });
 });
 
 // List API keys for the customer (currently one key per customer).
@@ -1077,22 +1094,45 @@ async function proxyHandler(req, res) {
   }
   if (payload !== null && (typeof payload !== 'object' || Array.isArray(payload))) payload = null;
 
-  // Customer's selected model: used when the request does not name one.
-  // Given as "<provider>:<model>" so the provider is picked up too, unless x-provider is sent.
-  let selectedApplied = false;
-  if (payload && req.customer && !payload.model && req.customer.selected_model) {
-    const sel = req.customer.selected_model;
-    const useProvider = req.headers['x-provider'] === undefined && req.customer.selected_provider;
-    payload.model = useProvider ? `${req.customer.selected_provider}:${sel}` : sel;
-    selectedApplied = true;
-  }
-
   let providerName;
   try {
     providerName = resolveProvider(req, payload);
   } catch (err) {
     return sendError(res, req, 400, err.message, 'invalid_request_error');
   }
+
+  // Customer keys can only use the models selected for them in the dashboard.
+  let enforced = false;
+  if (req.customer && payload) {
+    const allowed = allowedModelsOf(req.customer);
+    const requested = typeof payload.model === 'string' ? payload.model.trim() : '';
+    const prefix = requested.includes(':') ? requested.split(':')[0].trim().toLowerCase() : '';
+    const explicit = req.headers['x-provider'] !== undefined || !!PROVIDERS[prefix];
+    const bare = PROVIDERS[prefix] ? requested.slice(requested.indexOf(':') + 1) : requested;
+    const usesModel = /\/(chat\/completions|completions|responses|embeddings)$/.test(req.path);
+
+    if (bare || usesModel) {
+      let pick;
+      if (!bare) {
+        pick = allowed[0]; // no model named: use the first selected model
+      } else {
+        const matches = allowed.filter((m) => m.model === bare);
+        pick = explicit
+          ? matches.find((m) => m.provider === providerName)
+          : (matches.find((m) => m.provider === providerName) || matches[0]);
+      }
+      if (!pick) {
+        const message = allowed.length === 0
+          ? 'No models are enabled for this API key. Select models in your PSRouter dashboard.'
+          : `Model "${requested || '(none)'}" is not enabled for this API key. Select it in your PSRouter dashboard.`;
+        return sendError(res, req, 403, message, 'permission_error');
+      }
+      providerName = pick.provider;
+      payload.model = pick.model;
+      enforced = true;
+    }
+  }
+
   const provider = PROVIDERS[providerName];
 
   if (!provider.apiKey) {
@@ -1129,7 +1169,7 @@ async function proxyHandler(req, res) {
     payload.stream_options = { include_usage: true };
     changed = true;
   }
-  if (changed || selectedApplied) body = Buffer.from(JSON.stringify(payload));
+  if (changed || enforced) body = Buffer.from(JSON.stringify(payload));
 
   // Step 1: reserve credit before the request runs
   let reserved = 0;
@@ -1238,6 +1278,16 @@ async function proxyHandler(req, res) {
     }
   }
 }
+
+// Customer keys see only their selected models. The operator key gets the upstream list.
+app.get('/v1/models', requireClientAuth, (req, res, next) => {
+  if (!req.customer) return next();
+  const created = Math.floor(new Date(req.customer.created_at).getTime() / 1000) || 0;
+  res.json({
+    object: 'list',
+    data: allowedModelsOf(req.customer).map((m) => ({ id: m.model, object: 'model', created, owned_by: m.provider })),
+  });
+});
 
 app.all('/v1/*', requireClientAuth, express.raw({ type: () => true, limit: '50mb' }), proxyHandler);
 
