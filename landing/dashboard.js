@@ -395,7 +395,7 @@ let modelQuery = '';
   });
 
   // --- Sidebar tabs (selected by the URL hash, e.g. #activity) ---
-  const staticSections = { credits: 'sec-credits', profile: 'sec-profile', keys: 'sec-keys' };
+  const staticSections = { credits: 'sec-credits', profile: 'sec-profile', keys: 'sec-keys', usage: 'sec-usage' };
   function showSection(name) {
     const link = document.querySelector(`.sidebar-nav a[data-section="${name}"]`);
     activeKey = link ? link.dataset.section : 'credits';
@@ -406,6 +406,7 @@ let modelQuery = '';
     document.querySelectorAll('.section').forEach((s) => { s.hidden = s.id !== target; });
     document.getElementById('page-title').textContent = label;
     if (target === 'sec-detail') renderDetail();
+    if (target === 'sec-usage') loadUsage();
   }
   function currentSection() {
     return window.location.hash.replace('#', '') || 'credits';
@@ -456,6 +457,105 @@ let modelQuery = '';
       alert(err.message);
       btn.disabled = false;
     }
+  });
+
+  // --- Usage: chart by model (Total / IN / OUT tokens) and tables ---
+  let usageData = null;
+  let usageMetric = 'total';
+  const USAGE_METRICS = {
+    total: { label: 'Total tokens', pick: (m) => m.totalTokens },
+    input: { label: 'IN (input)', pick: (m) => m.inputTokens },
+    output: { label: 'OUT (output)', pick: (m) => m.outputTokens },
+  };
+  const nf = (v) => Number(v || 0).toLocaleString();
+
+  async function loadUsage() {
+    const body = document.getElementById('usage-body');
+    try {
+      const data = await fetchJSON('/api/dashboard/usage');
+      if (!data) return;
+      usageData = data;
+      renderUsage();
+    } catch (err) {
+      body.innerHTML = '';
+      const box = document.createElement('div');
+      box.className = 'status err';
+      box.textContent = err.message;
+      body.appendChild(box);
+    }
+  }
+
+  function renderUsage() {
+    const body = document.getElementById('usage-body');
+    const title = document.getElementById('usage-title');
+    if (!body) return;
+    if (!usageData) {
+      body.innerHTML = '<div class="empty">Loading...</div>';
+      return;
+    }
+    title.textContent = 'Usage · ' + usageData.month;
+    const t = usageData.totals;
+    if (!usageData.byModel.length) {
+      body.innerHTML = '<div class="empty">No usage recorded this month yet.</div>';
+      return;
+    }
+
+    const metric = USAGE_METRICS[usageMetric];
+    const max = Math.max(1, ...usageData.byModel.map(metric.pick));
+    const toggle = Object.keys(USAGE_METRICS).map((k) =>
+      `<button type="button" data-usage-metric="${k}" class="${k === usageMetric ? 'active' : ''}">${USAGE_METRICS[k].label}</button>`
+    ).join('');
+    const summary = `<div class="usage-summary">
+      <div>Requests<strong>${nf(t.requests)}</strong></div>
+      <div>IN tokens<strong>${nf(t.inputTokens)}</strong></div>
+      <div>OUT tokens<strong>${nf(t.outputTokens)}</strong></div>
+      <div>Total tokens<strong>${nf(t.totalTokens)}</strong></div>
+      <div>Cost<strong>$${Number(t.costUsd).toFixed(4)}</strong></div>
+    </div>`;
+    const chart = usageData.byModel.map((m) => {
+      const v = metric.pick(m);
+      const pct = (v / max) * 100;
+      return `<div class="chart-row">
+        <div class="chart-label" title="${esc(m.provider + ' / ' + m.model)}">${esc(m.model)}</div>
+        <div class="chart-track"><div class="chart-fill" style="width:${pct.toFixed(2)}%"></div></div>
+        <div class="chart-value">${nf(v)}</div>
+      </div>`;
+    }).join('');
+
+    const byModelRows = usageData.byModel.map((m) => `<tr>
+      <td>${esc(m.provider)}</td><td>${esc(m.model)}</td>
+      <td class="num">${nf(m.requests)}</td><td class="num">${nf(m.inputTokens)}</td>
+      <td class="num">${nf(m.outputTokens)}</td><td class="num">${nf(m.totalTokens)}</td>
+      <td class="num">$${Number(m.costUsd).toFixed(4)}</td></tr>`).join('');
+    const recentRows = usageData.recent.length
+      ? usageData.recent.map((r) => `<tr>
+          <td>${esc(new Date(r.createdAt).toLocaleString())}</td><td>${esc(r.model)}</td>
+          <td class="num">${nf(r.inputTokens)}</td><td class="num">${nf(r.outputTokens)}</td>
+          <td class="num">${nf(r.totalTokens)}</td><td class="num">$${Number(r.costUsd).toFixed(4)}</td></tr>`).join('')
+      : '<tr><td colspan="6" class="empty">No requests yet.</td></tr>';
+
+    body.innerHTML = `
+      <div class="usage-toggle">${toggle}</div>
+      ${summary}
+      <div class="usage-section-title">Tokens by model · ${esc(metric.label)}</div>
+      ${chart}
+      <div class="usage-section-title">Usage by model</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Provider</th><th>Model</th><th class="num">Requests</th><th class="num">IN</th><th class="num">OUT</th><th class="num">Total</th><th class="num">Cost</th></tr></thead>
+        <tbody>${byModelRows}</tbody>
+      </table></div>
+      <div class="usage-section-title">Recent requests</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Time</th><th>Model</th><th class="num">IN</th><th class="num">OUT</th><th class="num">Total</th><th class="num">Cost</th></tr></thead>
+        <tbody>${recentRows}</tbody>
+      </table></div>`;
+  }
+
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest && e.target.closest('button[data-usage-metric]');
+    if (!btn) return;
+    usageMetric = btn.dataset.usageMetric;
+    renderUsage();
   });
 
   // --- Init ---

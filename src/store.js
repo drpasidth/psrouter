@@ -100,6 +100,20 @@ function openStore(file) {
     created_at TEXT NOT NULL
   )`);
 
+  // One row per successful proxied request by a customer key: model, tokens and cost.
+  db.exec(`CREATE TABLE IF NOT EXISTS usage_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER NOT NULL,
+    month TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_micros INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS usage_log_customer_month ON usage_log (customer_id, month);`);
+
   // Databases created before credit billing lack spent_micros.
   const columns = db.prepare('PRAGMA table_info(customers)').all().map((c) => c.name);
   if (!columns.includes('spent_micros')) {
@@ -164,6 +178,14 @@ function openStore(file) {
     insertCreditPurchase: db.prepare('INSERT OR IGNORE INTO credit_purchases (session_id, customer_id, amount_micros, created_at) VALUES (?, ?, ?, ?)'),
     addCredit: db.prepare('UPDATE customers SET credit_micros = credit_micros + ? WHERE id = ?'),
     spendCredit: db.prepare('UPDATE customers SET credit_micros = MAX(0, credit_micros - ?) WHERE id = ?'),
+    insertUsage: db.prepare(`INSERT INTO usage_log (customer_id, month, created_at, provider, model,
+      prompt_tokens, completion_tokens, cost_micros) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+    usageByModel: db.prepare(`SELECT provider, model, COUNT(*) AS requests,
+      SUM(prompt_tokens) AS promptTokens, SUM(completion_tokens) AS completionTokens, SUM(cost_micros) AS costMicros
+      FROM usage_log WHERE customer_id = ? AND month = ? GROUP BY provider, model
+      ORDER BY SUM(prompt_tokens) + SUM(completion_tokens) DESC, model ASC`),
+    usageRecent: db.prepare(`SELECT created_at, provider, model, prompt_tokens, completion_tokens, cost_micros
+      FROM usage_log WHERE customer_id = ? AND month = ? ORDER BY id DESC LIMIT ?`),
     insertLead: db.prepare(`INSERT INTO leads (email, plan, source, created_at, name, company, address, tax_id, phone, use_case, consent_version)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     listCustomers: db.prepare(`SELECT id, email, plan, status, key_prefix, usage_month, usage_count, spent_micros, created_at
@@ -269,6 +291,36 @@ function openStore(file) {
         creditMicros: credit,
         remainingMicros: Math.max(0, allowance - spent) + credit,
       };
+    },
+
+    // Logs one successful request for a customer key (model, tokens, cost in micros).
+    recordUsage(customerId, { provider, model, promptTokens = 0, completionTokens = 0, costMicros = 0 }) {
+      s.insertUsage.run(
+        customerId, currentMonth(), new Date().toISOString(), provider || '', model || '',
+        Math.max(0, Math.round(promptTokens) || 0), Math.max(0, Math.round(completionTokens) || 0),
+        Math.max(0, Math.round(costMicros) || 0)
+      );
+    },
+
+    // Per-model totals and the most recent requests for one month.
+    getUsageReport(customerId, month = currentMonth(), recentLimit = 100) {
+      const byModel = s.usageByModel.all(customerId, month).map((r) => ({
+        provider: r.provider,
+        model: r.model,
+        requests: Number(r.requests) || 0,
+        promptTokens: Number(r.promptTokens) || 0,
+        completionTokens: Number(r.completionTokens) || 0,
+        costMicros: Number(r.costMicros) || 0,
+      }));
+      const recent = s.usageRecent.all(customerId, month, recentLimit).map((r) => ({
+        createdAt: r.created_at,
+        provider: r.provider,
+        model: r.model,
+        promptTokens: Number(r.prompt_tokens) || 0,
+        completionTokens: Number(r.completion_tokens) || 0,
+        costMicros: Number(r.cost_micros) || 0,
+      }));
+      return { month, byModel, recent };
     },
 
     getCustomerById(customerId) {

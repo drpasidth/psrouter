@@ -27,6 +27,17 @@ const logger = pino(
 // Configuration
 // ------------------------------------------------------------
 const app = express();
+
+// Express 4 does not catch rejected promises from async handlers. Forward them to the error handler.
+for (const method of ['use', 'get', 'post', 'put', 'patch', 'delete', 'all']) {
+  const original = app[method].bind(app);
+  app[method] = (...args) => original(...args.map((arg) => (
+    typeof arg === 'function' && arg.constructor && arg.constructor.name === 'AsyncFunction'
+      ? (req, res, next) => Promise.resolve(arg(req, res, next)).catch(next)
+      : arg
+  )));
+}
+
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/+$/, '');
@@ -143,11 +154,11 @@ function loadCustomerSessions() {
   // (individual sessions are checked against DB on each request for simplicity)
 }
 
-function isCustomerToken(token) {
+async function isCustomerToken(token) {
   if (!token) return false;
   const cached = customerSessions.get(token);
   if (cached && cached.expiresAt > Date.now()) return cached;
-  const row = db.getCustomerSession(token);
+  const row = await db.getCustomerSession(token);
   if (row) {
     customerSessions.set(token, { customerId: row.customer_id, expiresAt: row.expires_at });
     return { customerId: row.customer_id, expiresAt: row.expires_at };
@@ -155,9 +166,9 @@ function isCustomerToken(token) {
   return false;
 }
 
-function requireCustomerAuth(req, res, next) {
+async function requireCustomerAuth(req, res, next) {
   const token = bearerToken(req);
-  const session = isCustomerToken(token);
+  const session = await isCustomerToken(token);
   if (!session) {
     res.setHeader('WWW-Authenticate', 'Bearer');
     return sendError(
@@ -168,7 +179,7 @@ function requireCustomerAuth(req, res, next) {
       'authentication_error'
     );
   }
-  const customer = db.getCustomerById(session.customerId);
+  const customer = await db.getCustomerById(session.customerId);
   if (!customer || customer.status !== 'active') {
     res.setHeader('WWW-Authenticate', 'Bearer');
     return sendError(res, req, 401, 'Customer account is not active.', 'authentication_error');
@@ -198,9 +209,13 @@ const envMarkupMode = process.env.PRICE_MARKUP_MODE;
 const envMarkupValue = process.env.PRICE_MARKUP_VALUE !== undefined
   ? envNumber('PRICE_MARKUP_VALUE', 0.3)
   : undefined;
-if (!db.getAdminSettings().updatedAt && (envMarkupMode !== undefined || envMarkupValue !== undefined)) {
-  db.setAdminSettings(envMarkupMode || 'percentage', envMarkupValue !== undefined ? envMarkupValue : 0.3);
-}
+// Store startup: connect to PostgreSQL (when configured) and seed the markup from env on first run.
+const storeReady = (async () => {
+  if (typeof db.init === 'function') await db.init();
+  if (!db.getAdminSettings().updatedAt && (envMarkupMode !== undefined || envMarkupValue !== undefined)) {
+    await db.setAdminSettings(envMarkupMode || 'percentage', envMarkupValue !== undefined ? envMarkupValue : 0.3);
+  }
+})();
 
 // ------------------------------------------------------------
 // Helpers
@@ -287,11 +302,11 @@ app.use('/api', express.json({ limit: '100kb' }));
 // Client authentication (protects /v1/*)
 // Accepts either a customer key (psr_...) or the operator key (PSROUTER_API_KEY).
 // ------------------------------------------------------------
-function requireClientAuth(req, res, next) {
+async function requireClientAuth(req, res, next) {
   const token = bearerToken(req);
 
   if (token) {
-    const customer = db.findActiveCustomerByKey(token);
+    const customer = await db.findActiveCustomerByKey(token);
     if (customer) {
       req.customer = customer;
       return next();
@@ -399,7 +414,7 @@ const USE_CASES = [
 ];
 
 // Free Starter plan: issues a key once the visitor has given their details. The key is shown once.
-app.post('/api/signup', (req, res) => {
+app.post('/api/signup', async (req, res) => {
   const email = normalizeEmail(req.body && req.body.email);
   if (!email) return sendError(res, req, 400, 'A valid email address is required.', 'invalid_request_error');
   const clean = (value, max) => String((req.body && value) || '').trim().slice(0, max);
@@ -441,17 +456,17 @@ app.post('/api/signup', (req, res) => {
   if (password.length < 8 || password.length > 128) {
     return sendError(res, req, 400, 'Password must be 8 to 128 characters.', 'invalid_request_error');
   }
-  if (db.hasUsername(profile.username)) {
+  if (await db.hasUsername(profile.username)) {
     return sendError(res, req, 409, 'This user name is already taken. Choose another.', 'conflict');
   }
-  if (db.hasCustomerWithEmail(email, 'starter')) {
+  if (await db.hasCustomerWithEmail(email, 'starter')) {
     return sendError(res, req, 409, 'This email already has a free key. Use the key you received, or choose a paid plan.', 'conflict');
   }
   const passwordSalt = newSalt();
   const passwordHash = hashPassword(password, passwordSalt);
-  db.addLead(email, 'starter', 'signup', { ...profile, consentVersion: CONSENT_VERSION });
-  const { apiKey, id } = db.createCustomer({ email, plan: 'starter', passwordHash, passwordSalt });
-  db.saveCustomerProfile(id, { ...profile, consentVersion: CONSENT_VERSION });
+  await db.addLead(email, 'starter', 'signup', { ...profile, consentVersion: CONSENT_VERSION });
+  const { apiKey, id } = await db.createCustomer({ email, plan: 'starter', passwordHash, passwordSalt });
+  await db.saveCustomerProfile(id, { ...profile, consentVersion: CONSENT_VERSION });
   res.status(201).json({
     apiKey,
     baseUrl: `${PUBLIC_URL}/v1`,
@@ -505,12 +520,12 @@ app.post('/api/checkout', async (req, res) => {
 });
 
 // The success page calls this to fetch the new key. The key is returned once.
-app.get('/api/claim', (req, res) => {
+app.get('/api/claim', async (req, res) => {
   const sessionId = String(req.query.session_id || '');
   if (!/^cs_[A-Za-z0-9_]+$/.test(sessionId)) {
     return sendError(res, req, 400, 'Invalid session id.', 'invalid_request_error');
   }
-  const apiKey = db.claimPendingKey(sessionId);
+  const apiKey = await db.claimPendingKey(sessionId);
   if (!apiKey) {
     return res.status(202).json({ status: 'pending', message: 'Payment is still being confirmed. Try again shortly.' });
   }
@@ -518,11 +533,11 @@ app.get('/api/claim', (req, res) => {
 });
 
 // Usage and remaining credit for the calling customer key.
-app.get('/api/usage', requireClientAuth, (req, res) => {
+app.get('/api/usage', requireClientAuth, async (req, res) => {
   if (!req.customer) {
     return sendError(res, req, 400, 'Usage is only available for customer keys.', 'invalid_request_error');
   }
-  const u = db.getUsage(req.customer.id);
+  const u = await db.getUsage(req.customer.id);
   res.json({
     plan: u.plan,
     month: u.month,
@@ -552,11 +567,8 @@ app.post('/api/auth/register', async (req, res) => {
   }
 
   // Check if customer already exists with this email
-  const existing = db.customerByEmail.get(email);
-  if (existing) {
-    if (existing.plan === plan && existing.status === 'active') {
-      return sendError(res, req, 409, 'An account with this email already exists. Log in instead.', 'conflict');
-    }
+  if (await db.hasCustomerWithEmail(email, plan)) {
+    return sendError(res, req, 409, 'An account with this email already exists. Log in instead.', 'conflict');
   }
 
   let passwordHash = null;
@@ -567,7 +579,7 @@ app.post('/api/auth/register', async (req, res) => {
   }
 
   if (plan === 'starter') {
-    const { apiKey, id } = db.createCustomer({ email, plan, passwordHash, passwordSalt });
+    const { apiKey } = await db.createCustomer({ email, plan, passwordHash, passwordSalt });
     res.status(201).json({
       apiKey,
       plan: 'starter',
@@ -596,7 +608,7 @@ app.post('/api/auth/register', async (req, res) => {
   try {
     const session = await stripe.createCheckoutSession(STRIPE_SECRET_KEY, params);
     // Save pending registration data keyed by session id
-    db.savePendingRegistration(session.id, { email, plan, passwordHash, passwordSalt });
+    await db.savePendingRegistration(session.id, { email, plan, passwordHash, passwordSalt });
     res.json({ url: session.url });
   } catch (err) {
     logger.error({ requestId: req.requestId, error: err.message }, 'Stripe checkout failed');
@@ -605,13 +617,13 @@ app.post('/api/auth/register', async (req, res) => {
 });
 
 // Login: email + password, returns a session token.
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   // Accepts the email or the user name.
   const identifier = String((req.body && (req.body.email || req.body.username)) || '').trim().toLowerCase();
   const password = String(req.body && req.body.password || '');
   if (!identifier) return sendError(res, req, 400, 'Email or user name is required.', 'invalid_request_error');
 
-  const customer = db.authenticateCustomer(identifier, password);
+  const customer = await db.authenticateCustomer(identifier, password);
   if (!customer) {
     return sendError(res, req, 401, 'Invalid email or password.', 'authentication_error');
   }
@@ -620,8 +632,8 @@ app.post('/api/auth/login', (req, res) => {
   }
 
   // Invalidate any existing sessions for this customer (single-session)
-  db.deleteCustomerSessions(customer.id);
-  const { token, expiresAt } = db.createCustomerSession(customer.id, CUSTOMER_SESSION_TTL_MS);
+  await db.deleteCustomerSessions(customer.id);
+  const { token, expiresAt } = await db.createCustomerSession(customer.id, CUSTOMER_SESSION_TTL_MS);
   customerSessions.set(token, { customerId: customer.id, expiresAt });
 
   res.json({
@@ -632,9 +644,9 @@ app.post('/api/auth/login', (req, res) => {
 });
 
 // Logout: invalidate the current session.
-app.post('/api/auth/logout', requireCustomerAuth, (req, res) => {
+app.post('/api/auth/logout', requireCustomerAuth, async (req, res) => {
   const token = bearerToken(req);
-  db.deleteCustomerSession(token);
+  await db.deleteCustomerSession(token);
   customerSessions.delete(token);
   res.json({ ok: true });
 });
@@ -645,9 +657,9 @@ app.post('/api/auth/logout', requireCustomerAuth, (req, res) => {
 // ------------------------------------------------------------------
 
 // Get dashboard data: plan, credits, usage, API key.
-app.get('/api/dashboard', requireCustomerAuth, (req, res) => {
+app.get('/api/dashboard', requireCustomerAuth, async (req, res) => {
 
-  const u = db.getUsage(req.customer.id);
+  const u = await db.getUsage(req.customer.id);
   const keyPrefix = req.customer.key_prefix;
   res.json({
     plan: u.plan,
@@ -680,6 +692,41 @@ app.get('/api/dashboard', requireCustomerAuth, (req, res) => {
   });
 });
 
+// Usage report for the calling customer: totals and per-model rows for one month (YYYY-MM, default current).
+app.get('/api/dashboard/usage', requireCustomerAuth, async (req, res) => {
+  const month = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : undefined;
+  const report = await db.getUsageReport(req.customer.id, month);
+  const withTotal = (r) => ({
+    requests: r.requests,
+    inputTokens: r.promptTokens,
+    outputTokens: r.completionTokens,
+    totalTokens: r.promptTokens + r.completionTokens,
+    costUsd: microsToUsd(r.costMicros),
+  });
+  const byModel = report.byModel.map((m) => ({ provider: m.provider, model: m.model, ...withTotal(m) }));
+  const totals = byModel.reduce((t, m) => ({
+    requests: t.requests + m.requests,
+    inputTokens: t.inputTokens + m.inputTokens,
+    outputTokens: t.outputTokens + m.outputTokens,
+    totalTokens: t.totalTokens + m.totalTokens,
+    costUsd: t.costUsd + m.costUsd,
+  }), { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: 0 });
+  res.json({
+    month: report.month,
+    totals,
+    byModel,
+    recent: report.recent.map((r) => ({
+      createdAt: r.createdAt,
+      provider: r.provider,
+      model: r.model,
+      inputTokens: r.promptTokens,
+      outputTokens: r.completionTokens,
+      totalTokens: r.promptTokens + r.completionTokens,
+      costUsd: microsToUsd(r.costMicros),
+    })),
+  });
+});
+
 // Get list of pricing models (static config)
 app.get('/api/models', requireCustomerAuth, (req, res) => {
   const models = require('./config/model-prices.json');
@@ -691,7 +738,7 @@ app.get('/api/models', requireCustomerAuth, (req, res) => {
 // Set the models this account's API key may use. Replaces the whole list.
 // Body: { models: [{ provider, model }, ...] }. Every entry must come from the model catalog.
 // An empty list means the key can use no models.
-app.put('/api/dashboard/models', requireCustomerAuth, (req, res) => {
+app.put('/api/dashboard/models', requireCustomerAuth, async (req, res) => {
   const input = req.body && req.body.models;
   if (!Array.isArray(input) || input.length > 200) {
     return sendError(res, req, 400, 'Send "models" as a list of { provider, model } (at most 200).', 'invalid_request_error');
@@ -711,25 +758,25 @@ app.put('/api/dashboard/models', requireCustomerAuth, (req, res) => {
       models.push({ provider, model });
     }
   }
-  db.setAllowedModels(req.customer.id, models);
+  await db.setAllowedModels(req.customer.id, models);
   res.json({ selectedModels: models });
 });
 
 // Older dashboards call PUT /api/dashboard/model with one { provider, model } (or nothing to clear).
 // Keep that working: it replaces the list with that one model.
-app.put('/api/dashboard/model', requireCustomerAuth, (req, res) => {
+app.put('/api/dashboard/model', requireCustomerAuth, async (req, res) => {
   const body = req.body || {};
   const provider = body.provider ? String(body.provider).trim().toLowerCase() : '';
   const model = body.model ? String(body.model).trim() : '';
   if (!provider && !model) {
-    db.setAllowedModels(req.customer.id, []);
+    await db.setAllowedModels(req.customer.id, []);
     return res.json({ selectedModel: null });
   }
   const catalog = require('./config/model-prices.json').models || [];
   if (!catalog.some((m) => m.provider === provider && m.match === model)) {
     return sendError(res, req, 400, 'Choose a model from the model list.', 'invalid_request_error');
   }
-  db.setAllowedModels(req.customer.id, [{ provider, model }]);
+  await db.setAllowedModels(req.customer.id, [{ provider, model }]);
   res.json({ selectedModel: { provider, model } });
 });
 
@@ -741,8 +788,8 @@ app.get('/api/dashboard/api-keys', requireCustomerAuth, (req, res) => {
 });
 
 // Create a new API key (replaces the old one).
-app.post('/api/dashboard/api-keys', requireCustomerAuth, (req, res) => {
-  const rotated = db.rotateApiKey(req.customer.id);
+app.post('/api/dashboard/api-keys', requireCustomerAuth, async (req, res) => {
+  const rotated = await db.rotateApiKey(req.customer.id);
   if (!rotated) {
     return sendError(res, req, 404, 'Customer not found.', 'not_found');
   }
@@ -807,7 +854,7 @@ app.get('/api/dashboard/confirm-credits', requireCustomerAuth, async (req, res) 
     if (String(session.metadata && session.metadata.customer_id) !== String(req.customer.id)) {
       return sendError(res, req, 403, 'This payment belongs to another account.', 'authentication_error');
     }
-    const added = grantPaidCredit(session);
+    const added = await grantPaidCredit(session);
     logger.info({ requestId: req.requestId, sessionId, added }, 'Credit confirmation checked');
     res.json({ ok: true, added });
   } catch (err) {
@@ -818,11 +865,11 @@ app.get('/api/dashboard/confirm-credits', requireCustomerAuth, async (req, res) 
 
 // Adds a one-time credit purchase to its customer, at most once per Stripe session.
 // Returns true when credit was added now, false if it was already added or the metadata is invalid.
-function grantPaidCredit(session) {
+async function grantPaidCredit(session) {
   const customerId = Number(session.metadata && session.metadata.customer_id);
   const amountUsd = Number(session.metadata && session.metadata.amount_usd);
   if (!customerId || !Number.isFinite(amountUsd) || amountUsd <= 0) return false;
-  if (!db.getCustomerById(customerId)) return false;
+  if (!(await db.getCustomerById(customerId))) return false;
   return db.grantPurchasedCredit(session.id, customerId, Math.round(amountUsd * 1e6));
 }
 
@@ -860,7 +907,7 @@ app.get('/api/admin/settings', requireAdminAuth, (req, res) => {
 // Update markup settings. mode: 'percentage' or 'dollar'.
 //   percentage: markupValue is a fraction (0.3 = 30% markup)
 //   dollar: markupValue is USD per 1,000,000 tokens added on top of raw cost.
-app.post('/api/admin/settings', requireAdminAuth, express.json({ limit: '100kb' }), (req, res) => {
+app.post('/api/admin/settings', requireAdminAuth, express.json({ limit: '100kb' }), async (req, res) => {
   const { markupMode, markupValue } = req.body || {};
   if (markupMode !== undefined && !['percentage', 'dollar'].includes(markupMode)) {
     return sendError(res, req, 400, 'markupMode must be "percentage" or "dollar".', 'invalid_request_error');
@@ -874,7 +921,7 @@ app.post('/api/admin/settings', requireAdminAuth, express.json({ limit: '100kb' 
   const current = db.getAdminSettings();
   const mode = markupMode !== undefined ? markupMode : current.markupMode;
   const value = markupValue !== undefined ? Number(markupValue) : current.markupValue;
-  db.setAdminSettings(mode, value);
+  await db.setAdminSettings(mode, value);
   const updated = db.getAdminSettings();
   res.json({
     markupMode: updated.markupMode,
@@ -901,17 +948,17 @@ function customerSummary(c) {
   };
 }
 
-app.get('/api/admin/customers', requireAdminAuth, (req, res) => {
-  res.json({ customers: db.listCustomers().map(customerSummary) });
+app.get('/api/admin/customers', requireAdminAuth, async (req, res) => {
+  res.json({ customers: (await db.listCustomers()).map(customerSummary) });
 });
 
 // Edit a customer's email and/or plan, or suspend / reactivate them (admin only).
-app.patch('/api/admin/customers/:id', requireAdminAuth, (req, res) => {
+app.patch('/api/admin/customers/:id', requireAdminAuth, async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     return sendError(res, req, 400, 'Invalid customer id.', 'invalid_request_error');
   }
-  const row = db.getCustomerById(id);
+  const row = await db.getCustomerById(id);
   if (!row) {
     return sendError(res, req, 404, 'Customer not found.', 'not_found');
   }
@@ -934,45 +981,45 @@ app.patch('/api/admin/customers/:id', requireAdminAuth, (req, res) => {
     plan = body.plan;
     changed = true;
   }
-  if (changed) db.updateCustomer(id, { email, plan });
+  if (changed) await db.updateCustomer(id, { email, plan });
 
   if (body.status !== undefined) {
     if (!['active', 'suspended'].includes(body.status)) {
       return sendError(res, req, 400, 'Status must be active or suspended.', 'invalid_request_error');
     }
-    db.setCustomerStatus(id, body.status);
+    await db.setCustomerStatus(id, body.status);
     // Suspending also logs the customer out of the website everywhere.
-    if (body.status === 'suspended') db.deleteCustomerSessions(id);
+    if (body.status === 'suspended') await db.deleteCustomerSessions(id);
     changed = true;
   }
   if (!changed) {
     return sendError(res, req, 400, 'Nothing to update.', 'invalid_request_error');
   }
   logger.info({ requestId: req.requestId, customerId: id, changes: Object.keys(body) }, 'Admin updated customer');
-  res.json({ customer: customerSummary(db.getCustomerById(id)) });
+  res.json({ customer: customerSummary(await db.getCustomerById(id)) });
 });
 
 // Permanently delete a customer and their key (admin only).
-app.delete('/api/admin/customers/:id', requireAdminAuth, (req, res) => {
+app.delete('/api/admin/customers/:id', requireAdminAuth, async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
     return sendError(res, req, 400, 'Invalid customer id.', 'invalid_request_error');
   }
-  if (!db.getCustomerById(id)) {
+  if (!(await db.getCustomerById(id))) {
     return sendError(res, req, 404, 'Customer not found.', 'not_found');
   }
-  db.deleteCustomer(id);
+  await db.deleteCustomer(id);
   logger.info({ requestId: req.requestId, customerId: id }, 'Admin deleted customer');
   res.json({ deleted: true, id });
 });
 
 // Get a single customer's usage detail (admin only).
-app.get('/api/admin/customers/:id', requireAdminAuth, (req, res) => {
+app.get('/api/admin/customers/:id', requireAdminAuth, async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isFinite(id)) {
     return sendError(res, req, 400, 'Invalid customer id.', 'invalid_request_error');
   }
-  const row = db.getCustomerById(id);
+  const row = await db.getCustomerById(id);
   if (!row) {
     return sendError(res, req, 404, 'Customer not found.', 'not_found');
   }
@@ -999,7 +1046,7 @@ app.get('/api/admin/customers/:id', requireAdminAuth, (req, res) => {
 
 // ------------------------------------------------------------------
 // Stripe webhook handler
-function handleStripeWebhook(req, res) {
+async function handleStripeWebhook(req, res) {
   let event;
   if (STRIPE_WEBHOOK_SECRET) {
     try {
@@ -1019,7 +1066,7 @@ function handleStripeWebhook(req, res) {
     }
   }
   try {
-    applyStripeEvent(event, req.requestId);
+    await applyStripeEvent(event, req.requestId);
   } catch (err) {
     logger.error({ requestId: req.requestId, error: err.message }, 'Failed to apply Stripe event');
     return sendError(res, req, 500, 'Could not process event.', 'server_error'); // Stripe retries
@@ -1027,11 +1074,11 @@ function handleStripeWebhook(req, res) {
   res.json({ received: true });
 }
 
-function applyStripeEvent(event, requestId) {
+async function applyStripeEvent(event, requestId) {
   if (event.type === 'checkout.session.completed') {
     const session = event.data.object;
     if (session.status !== 'complete') return;
-    if (db.hasCheckoutSession(session.id)) return; // already processed
+    if (await db.hasCheckoutSession(session.id)) return; // already processed
 
     const plan = session.metadata && session.metadata.plan;
     const email =
@@ -1039,7 +1086,7 @@ function applyStripeEvent(event, requestId) {
 
     // One-time credit purchase
     if (session.mode === 'payment') {
-      if (grantPaidCredit(session)) {
+      if (await grantPaidCredit(session)) {
         logger.info({ requestId, sessionId: session.id }, 'Credits added from one-time purchase');
       }
       return;
@@ -1054,7 +1101,7 @@ function applyStripeEvent(event, requestId) {
     if (session.metadata && session.metadata.password_hash) {
       passwordHash = session.metadata.password_hash || null;
       passwordSalt = session.metadata.password_salt || null;
-      db.deletePendingRegistration(session.id);
+      await db.deletePendingRegistration(session.id);
     }
 
     if (!email) {
@@ -1062,7 +1109,7 @@ function applyStripeEvent(event, requestId) {
       return;
     }
 
-    const { apiKey } = db.createCustomer({
+    const { apiKey } = await db.createCustomer({
       email,
       plan,
       passwordHash,
@@ -1071,8 +1118,8 @@ function applyStripeEvent(event, requestId) {
       stripeSubscriptionId: session.subscription || null,
       checkoutSessionId: session.id,
     });
-    db.savePendingKey(session.id, apiKey);
-    db.addLead(email, plan, 'checkout');
+    await db.savePendingKey(session.id, apiKey);
+    await db.addLead(email, plan, 'checkout');
     logger.info({ requestId, plan }, 'Customer created from checkout');
     return;
   }
@@ -1080,7 +1127,7 @@ function applyStripeEvent(event, requestId) {
   if (event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') {
     const sub = event.data.object;
     const active = event.type !== 'customer.subscription.deleted' && ['active', 'trialing'].includes(sub.status);
-    db.setSubscriptionStatus(sub.id, active ? 'active' : 'inactive');
+    await db.setSubscriptionStatus(sub.id, active ? 'active' : 'inactive');
   }
 }
 
@@ -1195,7 +1242,7 @@ async function proxyHandler(req, res) {
     reserved = pricing.estimateMicros(providerName, modelName, rawBody.length, payload);
   }
   if (customer) {
-    const check = db.reserveCredit(customer.id, reserved);
+    const check = await db.reserveCredit(customer.id, reserved);
     if (!check.ok) {
       const allowance = microsToUsd(check.allowanceMicros).toFixed(2);
       return sendError(
@@ -1287,11 +1334,21 @@ async function proxyHandler(req, res) {
     // Step 3: settle the reservation with the real cost
     if (customer) {
       let micros = 0;
+      let usage = null;
       if (upstream && upstream.ok) {
-        const usage = tap ? tap.finish() : null;
+        usage = tap ? tap.finish() : null;
         micros = usage ? pricing.costMicros(providerName, modelName, usage) : reserved;
       }
-      db.settleCredit(customer.id, reserved, micros);
+      await db.settleCredit(customer.id, reserved, micros);
+      if (upstream && upstream.ok) {
+        await db.recordUsage(customer.id, {
+          provider: providerName,
+          model: modelName || '',
+          promptTokens: usage ? usage.promptTokens : 0,
+          completionTokens: usage ? usage.completionTokens : 0,
+          costMicros: micros,
+        });
+      }
       logger.info({ requestId: req.requestId, customer: customer.id, costUsd: microsToUsd(micros) }, 'Billed request');
     }
   }
@@ -1360,9 +1417,16 @@ if (require.main === module) {
   if (!STRIPE_SECRET_KEY) logger.warn('STRIPE_SECRET_KEY is not set: paid checkout is disabled');
   if (pricing.entryCount === 0) logger.warn({ file: PRICE_FILE }, 'No model prices loaded: global default prices apply to every request');
 
-  app.listen(PORT, HOST, () => {
-    logger.info({ port: PORT, host: HOST, defaultProvider: DEFAULT_PROVIDER, publicUrl: PUBLIC_URL }, 'psrouter listening');
-  });
+  storeReady
+    .then(() => {
+      app.listen(PORT, HOST, () => {
+        logger.info({ port: PORT, host: HOST, defaultProvider: DEFAULT_PROVIDER, publicUrl: PUBLIC_URL, database: process.env.PGHOST ? 'postgresql' : 'sqlite' }, 'psrouter listening');
+      });
+    })
+    .catch((err) => {
+      logger.fatal({ error: err.message }, 'Database startup failed');
+      process.exit(1);
+    });
 }
 
 module.exports = app;

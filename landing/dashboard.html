@@ -191,6 +191,20 @@
     }
     .sidebar-nav a:hover { color: var(--text); background: rgba(255,255,255,0.03); }
     .sidebar-nav a.active { color: var(--accent-2); background: rgba(58, 208, 164, 0.12); border-left-color: var(--accent-2); }
+    .usage-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 16px; }
+    .usage-toggle button { background: transparent; color: var(--muted); border: 0; padding: 8px 14px; cursor: pointer; font-family: inherit; font-size: 0.9rem; }
+    .usage-toggle button.active { background: #9fd3ff; color: #0b1020; font-weight: 600; }
+    .usage-summary { display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 20px; }
+    .usage-summary div { color: var(--muted); font-size: 0.85rem; }
+    .usage-summary strong { display: block; color: var(--text); font-size: 1.2rem; }
+    .chart-row { display: grid; grid-template-columns: 220px 1fr 110px; gap: 12px; align-items: center; margin-bottom: 10px; font-size: 0.9rem; }
+    .chart-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chart-track { height: 14px; background: var(--border); border-radius: 4px; overflow: hidden; }
+    .chart-fill { height: 100%; background: var(--accent); border-radius: 4px; }
+    .chart-value { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .table-wrap { overflow-x: auto; margin-top: 24px; }
+    .usage-section-title { font-size: 1rem; margin: 24px 0 8px; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     .detail-grid { display: grid; grid-template-columns: 180px 1fr; gap: 12px 16px; font-size: 0.95rem; }
     .detail-label { color: var(--muted); }
     .detail-grid > div { word-break: break-word; }
@@ -255,6 +269,7 @@
             <a href="#workspaces" data-section="workspaces">Workspaces</a>
             <a href="#profile" data-section="profile">Profile</a>
             <a href="#activity" data-section="activity">Activity</a>
+            <a href="#usage" data-section="usage">Usage</a>
             <a href="#logs" data-section="logs">Logs</a>
             <a href="#credits" data-section="credits">Credits</a>
             <a href="#guardrails" data-section="guardrails">Guardrails</a>
@@ -310,7 +325,7 @@
           <button class="btn btn-primary credit-btn" data-amount="1">$1 credits</button>
         </div>
         <div class="action-buttons">
-          <a href="#" class="btn btn-ghost" type="button">View Usage</a>
+          <a href="#usage" class="btn btn-ghost" type="button">View Usage</a>
           <a href="#" class="btn btn-ghost" type="button">Redeem Promo Code</a>
         </div>
       </div>
@@ -333,6 +348,16 @@
         </p>
       </div>
 
+        </section>
+
+        <section class="section" id="sec-usage" hidden>
+          <div class="card">
+            <h3 id="usage-title">Usage</h3>
+            <p style="color:var(--muted);font-size:0.9rem;margin-bottom:16px;">
+              Tokens used by each model this month. IN is input (prompt) tokens, OUT is output (completion) tokens.
+            </p>
+            <div id="usage-body"><div class="empty">Loading...</div></div>
+          </div>
         </section>
 
         <section class="section" id="sec-profile" hidden>
