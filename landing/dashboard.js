@@ -239,18 +239,16 @@ let modelQuery = '';
   }
 
   async function loadDashboard() {
-    const data = await fetchJSON('/api/dashboard');
+    // Load dashboard and model list in parallel so one slow call does not block the page.
+    // /api/models returns { models: { _note, models: [...] } }
+    const [data, modelResp] = await Promise.all([
+      fetchJSON('/api/dashboard'),
+      fetchJSON('/api/models').catch(() => null),
+    ]);
     if (!data) return;
     dashboardData = data;
-    // Load model list for Models tab
-    // /api/models returns { models: { _note, models: [...] } }
-    try {
-      const modelResp = await fetchJSON('/api/models');
-      const list = modelResp && modelResp.models && modelResp.models.models;
-      modelsData = Array.isArray(list) ? list : [];
-    } catch (err) {
-      modelsData = [];
-    }
+    const list = modelResp && modelResp.models && modelResp.models.models;
+    modelsData = Array.isArray(list) ? list : [];
 
     els.accountEmail.textContent = data.email;
     els.accountPlan.textContent = data.plan;

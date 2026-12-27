@@ -674,6 +674,8 @@ app.get('/api/dashboard', requireCustomerAuth, (req, res) => {
 // Get list of pricing models (static config)
 app.get('/api/models', requireCustomerAuth, (req, res) => {
   const models = require('./config/model-prices.json');
+  // The catalog only changes on deploy, so let the browser reuse it for a few minutes.
+  res.set('Cache-Control', 'private, max-age=300');
   res.json({ models });
 });
 
