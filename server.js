@@ -786,38 +786,45 @@ app.post('/api/dashboard/buy-credits', requireCustomerAuth, async (req, res) => 
 // ------------------------------------------------------------------
 
 // ------------------------------------------------------------------
-// Credit confirmation endpoint (fallback if webhook not received)
+// Credit confirmation (fallback if the webhook has not arrived yet). Called by the dashboard after Stripe redirects back.
 // ------------------------------------------------------------------
 app.get('/api/dashboard/confirm-credits', requireCustomerAuth, async (req, res) => {
   const sessionId = String(req.query.session_id || '').trim();
-  if (!sessionId) {
-    return sendError(res, req, 400, 'Missing session_id.', 'invalid_request_error');
+  if (!/^cs_[A-Za-z0-9_]+$/.test(sessionId)) {
+    return sendError(res, req, 400, 'Invalid session id.', 'invalid_request_error');
   }
   if (!STRIPE_SECRET_KEY) {
     return sendError(res, req, 503, 'Payments not configured.', 'payments_not_configured');
   }
   try {
-    // Retrieve the checkout session from Stripe
     const session = await stripe.stripeCall(STRIPE_SECRET_KEY, 'GET', `/checkout/sessions/${sessionId}`);
-    if ((session.status !== 'complete' && session.status !== 'paid') || session.mode !== 'payment') {
+    if (session.mode !== 'payment') {
+      return sendError(res, req, 400, 'This is not a credit purchase.', 'invalid_request_error');
+    }
+    if ((session.status !== 'complete' && session.status !== 'paid') || session.payment_status === 'unpaid') {
       return sendError(res, req, 400, 'Payment not completed.', 'invalid_request_error');
     }
-    // Avoid double processing
-    if (db.hasCheckoutSession(session.id)) {
-      return res.json({ ok: true, message: 'Already processed' });
+    if (String(session.metadata && session.metadata.customer_id) !== String(req.customer.id)) {
+      return sendError(res, req, 403, 'This payment belongs to another account.', 'authentication_error');
     }
-    const customerId = Number(session.metadata && session.metadata.customer_id);
-    const amountUsd = Number(session.metadata && session.metadata.amount_usd);
-    if (customerId && Number.isFinite(amountUsd) && amountUsd > 0) {
-      const micros = Math.round(amountUsd * 1e6);
-      db.addCredit(customerId, micros);
-      logger.info({ requestId: req.requestId, customerId, amountUsd, micros }, 'Credits added via confirm endpoint');
-    }
-    res.json({ ok: true });
+    const added = grantPaidCredit(session);
+    logger.info({ requestId: req.requestId, sessionId, added }, 'Credit confirmation checked');
+    res.json({ ok: true, added });
   } catch (err) {
-    // placeholder
+    logger.error({ requestId: req.requestId, error: err.message }, 'Credit confirmation failed');
+    sendError(res, req, 502, 'Could not confirm the payment. Please refresh the page in a moment.', 'payment_error');
   }
 });
+
+// Adds a one-time credit purchase to its customer, at most once per Stripe session.
+// Returns true when credit was added now, false if it was already added or the metadata is invalid.
+function grantPaidCredit(session) {
+  const customerId = Number(session.metadata && session.metadata.customer_id);
+  const amountUsd = Number(session.metadata && session.metadata.amount_usd);
+  if (!customerId || !Number.isFinite(amountUsd) || amountUsd <= 0) return false;
+  if (!db.getCustomerById(customerId)) return false;
+  return db.grantPurchasedCredit(session.id, customerId, Math.round(amountUsd * 1e6));
+}
 
 // Login: validate credentials and issue an admin session token.
 app.post('/api/admin/login', (req, res) => {
@@ -1032,15 +1039,8 @@ function applyStripeEvent(event, requestId) {
 
     // One-time credit purchase
     if (session.mode === 'payment') {
-      const customerId = Number(session.metadata && session.metadata.customer_id);
-      const amountUsd = Number(session.metadata && session.metadata.amount_usd);
-      if (customerId && Number.isFinite(amountUsd) && amountUsd > 0) {
-        const customer = db.getCustomerById(customerId);
-        if (customer) {
-          const micros = Math.round(amountUsd * 1e6);
-          db.addCredit(customerId, micros);
-          logger.info({ requestId, customerId, amountUsd, micros }, 'Credits added from one-time purchase');
-        }
+      if (grantPaidCredit(session)) {
+        logger.info({ requestId, sessionId: session.id }, 'Credits added from one-time purchase');
       }
       return;
     }

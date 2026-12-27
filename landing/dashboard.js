@@ -464,15 +464,14 @@ let modelQuery = '';
   (function(){
     const params = new URLSearchParams(window.location.search);
     if (params.get('payment') === 'success' && params.get('session_id')) {
-      fetch('/api/dashboard/confirm-credits?session_id=' + encodeURIComponent(params.get('session_id')))
-        .then(() => {
-          // Clean URL to avoid re-running on refresh
-          const clean = window.location.pathname;
-          window.history.replaceState({}, '', clean);
-          loadDashboard();
+      // fetchJSON sends the customer's token; a plain fetch would get 401 and credit nothing.
+      fetchJSON('/api/dashboard/confirm-credits?session_id=' + encodeURIComponent(params.get('session_id')))
+        .catch((err) => {
+          console.error('Credit confirmation failed:', err);
         })
-        .catch(() => {
-          // ignore errors; dashboard will show old credits
+        .finally(() => {
+          // Clean URL to avoid re-running on refresh
+          window.history.replaceState({}, '', window.location.pathname);
           loadDashboard();
         });
     } else {

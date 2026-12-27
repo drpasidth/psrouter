@@ -92,6 +92,14 @@ function openStore(file) {
     );
   `);
 
+  // One row per paid credit purchase (Stripe session), so each payment is credited only once.
+  db.exec(`CREATE TABLE IF NOT EXISTS credit_purchases (
+    session_id TEXT PRIMARY KEY,
+    customer_id INTEGER NOT NULL,
+    amount_micros INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  )`);
+
   // Databases created before credit billing lack spent_micros.
   const columns = db.prepare('PRAGMA table_info(customers)').all().map((c) => c.name);
   if (!columns.includes('spent_micros')) {
@@ -153,6 +161,7 @@ function openStore(file) {
     insertPendingRegistration: db.prepare('INSERT OR REPLACE INTO pending_registrations (session_id, data, created_at) VALUES (?, ?, ?)'),
     pendingRegistrationBySession: db.prepare('SELECT data, created_at FROM pending_registrations WHERE session_id = ?'),
     deletePendingRegistration: db.prepare('DELETE FROM pending_registrations WHERE session_id = ?'),
+    insertCreditPurchase: db.prepare('INSERT OR IGNORE INTO credit_purchases (session_id, customer_id, amount_micros, created_at) VALUES (?, ?, ?, ?)'),
     addCredit: db.prepare('UPDATE customers SET credit_micros = credit_micros + ? WHERE id = ?'),
     spendCredit: db.prepare('UPDATE customers SET credit_micros = MAX(0, credit_micros - ?) WHERE id = ?'),
     insertLead: db.prepare(`INSERT INTO leads (email, plan, source, created_at, name, company, address, tax_id, phone, use_case, consent_version)
@@ -305,6 +314,24 @@ function openStore(file) {
 
     deletePendingRegistration(sessionId) {
       s.deletePendingRegistration.run(sessionId);
+    },
+
+    // Adds purchased credit once per Stripe session. Returns false if this session was already credited.
+    grantPurchasedCredit(sessionId, customerId, micros) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const info = s.insertCreditPurchase.run(sessionId, customerId, micros, new Date().toISOString());
+        if (info.changes === 0) {
+          db.exec('ROLLBACK');
+          return false;
+        }
+        s.addCredit.run(micros, customerId);
+        db.exec('COMMIT');
+        return true;
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
     },
 
     addCredit(customerId, micros) {
