@@ -37,6 +37,10 @@
     }
     .logo { font-weight: 700; font-size: 1.2rem; color: var(--text); }
     .logo span { color: var(--accent); }
+    .header-left { display: flex; align-items: center; gap: 20px; min-width: 0; }
+    .header-user { display: flex; align-items: center; gap: 10px; font-size: 0.9rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .header-username { color: var(--text); font-weight: 600; }
+    .header-credit strong { color: var(--accent-2); font-weight: 600; }
     nav a { color: var(--muted); margin-left: 24px; font-size: 0.95rem; }
     nav a:hover { color: var(--text); }
 
@@ -216,7 +220,14 @@
 
   <header>
     <div class="container">
-      <div class="logo">PS<span>Router</span></div>
+      <div class="header-left">
+        <div class="logo">PS<span>Router</span></div>
+        <div class="header-user">
+          <span id="header-username" class="header-username">—</span>
+          <span class="header-sep">·</span>
+          <span class="header-credit">Credit remaining: <strong id="header-credit">$0.00</strong></span>
+        </div>
+      </div>
       <nav>
         <a href="/">Website</a>
         <a href="/dashboard.html">Dashboard</a>
@@ -252,6 +263,7 @@
             <a href="#privacy" data-section="privacy">Privacy</a>
             <a href="#security" data-section="security">Security</a>
             <a href="#preferences" data-section="preferences">Preferences</a>
+            <a href="#models" data-section="models">Models</a>
           </nav>
         </aside>
 

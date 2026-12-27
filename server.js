@@ -630,10 +630,12 @@ app.post('/api/auth/logout', requireCustomerAuth, (req, res) => {
 
 // ------------------------------------------------------------------
 // Customer dashboard API
+// Get list of pricing models
 // ------------------------------------------------------------------
 
 // Get dashboard data: plan, credits, usage, API key.
 app.get('/api/dashboard', requireCustomerAuth, (req, res) => {
+
   const u = db.getUsage(req.customer.id);
   const keyPrefix = req.customer.key_prefix;
   res.json({
@@ -645,6 +647,9 @@ app.get('/api/dashboard', requireCustomerAuth, (req, res) => {
     purchasedCreditUsd: microsToUsd(u.creditMicros),
     remainingUsd: microsToUsd(u.remainingMicros),
     apiKeyPrefix: keyPrefix,
+    selectedModel: req.customer.selected_model
+      ? { provider: req.customer.selected_provider, model: req.customer.selected_model }
+      : null,
     status: req.customer.status,
     email: req.customer.email,
     createdAt: req.customer.created_at,
@@ -664,6 +669,31 @@ app.get('/api/dashboard', requireCustomerAuth, (req, res) => {
       subscribed: !!req.customer.stripe_subscription_id,
     },
   });
+});
+
+// Get list of pricing models (static config)
+app.get('/api/models', requireCustomerAuth, (req, res) => {
+  const models = require('./config/model-prices.json');
+  res.json({ models });
+});
+
+// Select a model from the catalog (any member, any plan). Used when a request does not name a model.
+// Body: { provider, model }. Send nulls to clear the selection.
+app.put('/api/dashboard/model', requireCustomerAuth, (req, res) => {
+  const body = req.body || {};
+  const provider = body.provider ? String(body.provider).trim().toLowerCase() : null;
+  const model = body.model ? String(body.model).trim() : null;
+  if (!provider && !model) {
+    db.setSelectedModel(req.customer.id, null, null);
+    return res.json({ selectedModel: null });
+  }
+  const catalog = require('./config/model-prices.json').models || [];
+  const entry = catalog.find((m) => m.provider === provider && m.match && m.match === model);
+  if (!entry) {
+    return sendError(res, req, 400, 'Choose a model from the model list.', 'invalid_request_error');
+  }
+  db.setSelectedModel(req.customer.id, provider, model);
+  res.json({ selectedModel: { provider, model } });
 });
 
 // List API keys for the customer (currently one key per customer).
@@ -1045,6 +1075,16 @@ async function proxyHandler(req, res) {
   }
   if (payload !== null && (typeof payload !== 'object' || Array.isArray(payload))) payload = null;
 
+  // Customer's selected model: used when the request does not name one.
+  // Given as "<provider>:<model>" so the provider is picked up too, unless x-provider is sent.
+  let selectedApplied = false;
+  if (payload && req.customer && !payload.model && req.customer.selected_model) {
+    const sel = req.customer.selected_model;
+    const useProvider = req.headers['x-provider'] === undefined && req.customer.selected_provider;
+    payload.model = useProvider ? `${req.customer.selected_provider}:${sel}` : sel;
+    selectedApplied = true;
+  }
+
   let providerName;
   try {
     providerName = resolveProvider(req, payload);
@@ -1087,7 +1127,7 @@ async function proxyHandler(req, res) {
     payload.stream_options = { include_usage: true };
     changed = true;
   }
-  if (changed) body = Buffer.from(JSON.stringify(payload));
+  if (changed || selectedApplied) body = Buffer.from(JSON.stringify(payload));
 
   // Step 1: reserve credit before the request runs
   let reserved = 0;

@@ -3003,6 +3003,90 @@
     },
     {
       "provider": "openai",
+      "match": "gpt-4.1-nano",
+      "inputPerMTok": 0.1,
+      "outputPerMTok": 0.4
+    },
+    {
+      "provider": "openai",
+      "match": "gpt-4.1-mini",
+      "inputPerMTok": 0.4,
+      "outputPerMTok": 1.6
+    },
+    {
+      "provider": "openai",
+      "match": "gpt-4.1",
+      "inputPerMTok": 2,
+      "outputPerMTok": 8
+    },
+    {
+      "provider": "openai",
+      "match": "gpt-4-turbo",
+      "inputPerMTok": 10,
+      "outputPerMTok": 30
+    },
+    {
+      "provider": "openai",
+      "match": "gpt-3.5-turbo",
+      "inputPerMTok": 0.5,
+      "outputPerMTok": 1.5
+    },
+    {
+      "provider": "openai",
+      "match": "o4-mini",
+      "inputPerMTok": 1.1,
+      "outputPerMTok": 4.4
+    },
+    {
+      "provider": "openai",
+      "match": "o3-mini",
+      "inputPerMTok": 1.1,
+      "outputPerMTok": 4.4
+    },
+    {
+      "provider": "huggingface",
+      "match": "meta-llama/Llama-3.3-70B-Instruct",
+      "inputPerMTok": 0.59,
+      "outputPerMTok": 0.79
+    },
+    {
+      "provider": "huggingface",
+      "match": "meta-llama/Llama-3.1-8B-Instruct",
+      "inputPerMTok": 0.1,
+      "outputPerMTok": 0.1
+    },
+    {
+      "provider": "huggingface",
+      "match": "Qwen/Qwen2.5-72B-Instruct",
+      "inputPerMTok": 0.9,
+      "outputPerMTok": 0.9
+    },
+    {
+      "provider": "huggingface",
+      "match": "Qwen/Qwen2.5-7B-Instruct",
+      "inputPerMTok": 0.1,
+      "outputPerMTok": 0.1
+    },
+    {
+      "provider": "huggingface",
+      "match": "deepseek-ai/DeepSeek-V3",
+      "inputPerMTok": 0.9,
+      "outputPerMTok": 0.9
+    },
+    {
+      "provider": "huggingface",
+      "match": "deepseek-ai/DeepSeek-R1",
+      "inputPerMTok": 3,
+      "outputPerMTok": 7
+    },
+    {
+      "provider": "huggingface",
+      "match": "mistralai/Mistral-7B-Instruct-v0.3",
+      "inputPerMTok": 0.2,
+      "outputPerMTok": 0.2
+    },
+    {
+      "provider": "openai",
       "match": "",
       "inputPerMTok": 5,
       "outputPerMTok": 15

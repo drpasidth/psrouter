@@ -112,6 +112,10 @@ function openStore(file) {
   }
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS customers_username ON customers (username)');
 
+  // Model the customer picked in the dashboard (used when a request does not name a model).
+  if (!columns.includes('selected_provider')) db.exec('ALTER TABLE customers ADD COLUMN selected_provider TEXT');
+  if (!columns.includes('selected_model')) db.exec('ALTER TABLE customers ADD COLUMN selected_model TEXT');
+
   // Leads created before the signup form lack the profile columns.
   const leadColumns = db.prepare('PRAGMA table_info(leads)').all().map((c) => c.name);
   if (!leadColumns.includes('name')) db.exec('ALTER TABLE leads ADD COLUMN name TEXT');
@@ -297,6 +301,11 @@ function openStore(file) {
 
     addCredit(customerId, micros) {
       s.addCredit.run(micros, customerId);
+    },
+
+    // Saves the model the customer selected. Pass nulls to clear it.
+    setSelectedModel(customerId, provider, model) {
+      db.prepare('UPDATE customers SET selected_provider = ?, selected_model = ? WHERE id = ?').run(provider, model, customerId);
     },
 
     // Returns the key once, then deletes it. Returns null if missing or expired.

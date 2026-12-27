@@ -31,6 +31,9 @@
   };
 
   let dashboardData = null;
+  let modelsData = [];
+  let modelSort = { key: null, dir: 1 };
+let modelQuery = '';
   let activeKey = 'credits';
 
   function setStatus(el, message, isError) {
@@ -84,6 +87,55 @@
     const used = allowance > 0 ? Math.min(100, Math.round((d.spentUsd / allowance) * 100)) : 0;
 
     switch (key) {
+        case 'models':
+          return {
+            title: 'Models & Pricing',
+            html: (() => {
+              if (!modelsData || modelsData.length === 0) return '<div class="empty">No model data available.</div>';
+              const price = (v) => (Number.isFinite(Number(v)) ? String(Number(Number(v).toFixed(4))) : esc(dash(v)));
+              const cols = [
+                { key: 'provider', label: 'Provider', num: false },
+                { key: 'match', label: 'Model', num: false },
+                { key: 'inputPerMTok', label: 'Input $/MTok', num: true },
+                { key: 'outputPerMTok', label: 'Output $/MTok', num: true },
+              ];
+              const q = modelQuery.trim().toLowerCase();
+              const matches = (m) => !q
+                || String(m.provider || '').toLowerCase().includes(q)
+                || String(m.match || '').toLowerCase().includes(q);
+              const sorted = modelsData.filter(matches);
+              if (modelSort.key) {
+                const col = cols.find((c) => c.key === modelSort.key);
+                sorted.sort((x, y) => {
+                  let c;
+                  if (col && col.num) c = (Number(x[col.key]) || 0) - (Number(y[col.key]) || 0);
+                  else c = String(x[modelSort.key] ?? '').localeCompare(String(y[modelSort.key] ?? ''), undefined, { sensitivity: 'base' });
+                  return c * modelSort.dir;
+                });
+              }
+              const head = cols.map((c) => {
+                const arrow = modelSort.key === c.key ? (modelSort.dir === 1 ? ' ▲' : ' ▼') : '';
+                return `<th data-sort="${c.key}" style="cursor:pointer;user-select:none;">${c.label}${arrow}</th>`;
+              }).join('');
+              const sel = dashboardData && dashboardData.selectedModel;
+              const rows = sorted.length === 0
+                ? `<tr><td colspan="5" class="empty">No models match "${esc(modelQuery)}".</td></tr>`
+                : sorted.map((m) => {
+                const isSel = !!(sel && sel.provider === m.provider && sel.model === m.match);
+                const btn = m.match
+                  ? `<button type="button" class="btn ${isSel ? 'btn-primary' : ''}" data-select-provider="${esc(m.provider)}" data-select-model="${esc(m.match)}" ${isSel ? 'disabled' : ''}>${isSel ? 'Selected' : 'Select'}</button>`
+                  : '—';
+                return `<tr><td>${esc(m.provider)}</td><td>${esc(m.match)}</td><td>${price(m.inputPerMTok)}</td><td>${price(m.outputPerMTok)}</td><td>${btn}</td></tr>`;
+              }).join('');
+              const selNote = sel
+                ? `Selected: ${sel.provider}:${sel.model}. Used when a request does not name a model.`
+                : 'Select a model. It is used when a request does not name a model.';
+              const search = `<input id="model-search" type="search" placeholder="Search model or provider..." value="${esc(modelQuery)}" style="width:100%;max-width:360px;padding:10px 14px;margin-bottom:12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:0.95rem;">`;
+              const count = `<div style="color:var(--muted);font-size:0.85rem;margin-bottom:8px;">Showing ${sorted.length} of ${modelsData.length} models</div>`;
+              return search + count + `<table><thead><tr>${head}<th>Select</th></tr></thead><tbody>${rows}</tbody></table>` + note(selNote);
+            })(),
+          };
+        default:
       case 'workspaces':
         return {
           title: 'Workspaces',
@@ -170,8 +222,6 @@
             ['Currency', 'USD'],
           ]) + note('Language and time zone settings are not available yet.'),
         };
-      default:
-        return null;
     }
   }
 
@@ -192,10 +242,22 @@
     const data = await fetchJSON('/api/dashboard');
     if (!data) return;
     dashboardData = data;
+    // Load model list for Models tab
+    // /api/models returns { models: { _note, models: [...] } }
+    try {
+      const modelResp = await fetchJSON('/api/models');
+      const list = modelResp && modelResp.models && modelResp.models.models;
+      modelsData = Array.isArray(list) ? list : [];
+    } catch (err) {
+      modelsData = [];
+    }
 
     els.accountEmail.textContent = data.email;
     els.accountPlan.textContent = data.plan;
     els.creditsAmount.textContent = '$' + Number(data.remainingUsd).toFixed(2);
+    const headerName = (data.account && (data.account.username || data.account.fullName)) || data.email;
+    document.getElementById('header-username').textContent = headerName || '—';
+    document.getElementById('header-credit').textContent = '$' + Number(data.remainingUsd || 0).toFixed(2);
     const purchased = Number(data.purchasedCreditUsd) || 0;
     els.creditsSub.textContent = data.plan.charAt(0).toUpperCase() + data.plan.slice(1) + ' plan'
       + (purchased > 0 ? ' · includes $' + purchased.toFixed(2) + ' purchased credit' : '');
@@ -350,6 +412,48 @@
     return window.location.hash.replace('#', '') || 'credits';
   }
   window.addEventListener('hashchange', () => showSection(currentSection()));
+
+  // --- Sortable table headers (click a header to sort, click again to reverse) ---
+  document.addEventListener('click', (e) => {
+    const th = e.target.closest && e.target.closest('th[data-sort]');
+    if (!th) return;
+    const key = th.dataset.sort;
+    if (modelSort.key === key) modelSort.dir *= -1;
+    else { modelSort.key = key; modelSort.dir = 1; }
+    renderDetail();
+  });
+
+  // --- Search models by model id or provider (re-renders, then keeps focus in the box) ---
+  document.addEventListener('input', (e) => {
+    if (!e.target || e.target.id !== 'model-search') return;
+    modelQuery = e.target.value;
+    renderDetail();
+    const box = document.getElementById('model-search');
+    if (box) {
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+    }
+  });
+
+  // --- Select a model from the Models tab ---
+  document.addEventListener('click', async (e) => {
+    const btn = e.target.closest && e.target.closest('button[data-select-model]');
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      const data = await fetchJSON('/api/dashboard/model', {
+        method: 'PUT',
+        body: { provider: btn.dataset.selectProvider, model: btn.dataset.selectModel },
+      });
+      if (data && dashboardData) {
+        dashboardData.selectedModel = data.selectedModel;
+        renderDetail();
+      }
+    } catch (err) {
+      alert(err.message);
+      btn.disabled = false;
+    }
+  });
 
   // --- Init ---
   showSection(currentSection());
