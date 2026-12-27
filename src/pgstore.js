@@ -191,6 +191,39 @@ module.exports = {
     return { id: row.id, email: row.email, plan: row.plan, status: row.status };
   },
 
+  // ----- Password reset -----
+  async findCustomersByEmail(email) {
+    const { rows } = await pool.query(
+      "SELECT id, email, username, status FROM customers WHERE email = $1 AND status = 'active'",
+      [email]
+    );
+    return rows;
+  },
+
+  async createPasswordReset(customerId, tokenHash, expiresAt) {
+    await pool.query(
+      'INSERT INTO password_resets (token_hash, customer_id, expires_at) VALUES ($1, $2, $3)',
+      [tokenHash, customerId, expiresAt]
+    );
+  },
+
+  // Sets the new password if the token is valid, unused and not expired. Returns true on success.
+  resetPassword(tokenHash, passwordHash, passwordSalt) {
+    return withTx(async (c) => {
+      const { rows } = await c.query(
+        'SELECT customer_id, expires_at, used_at FROM password_resets WHERE token_hash = $1 FOR UPDATE',
+        [tokenHash]
+      );
+      const row = rows[0];
+      if (!row || row.used_at || Number(row.expires_at) <= Date.now()) return false;
+      await c.query('UPDATE customers SET password_hash = $1, password_salt = $2 WHERE id = $3',
+        [passwordHash, passwordSalt, row.customer_id]);
+      await c.query('UPDATE password_resets SET used_at = $1 WHERE token_hash = $2', [Date.now(), tokenHash]);
+      await c.query('DELETE FROM customer_sessions WHERE customer_id = $1', [row.customer_id]);
+      return true;
+    });
+  },
+
   // ----- Customer web sessions -----
   async createCustomerSession(customerId, ttlMs) {
     const token = 'psr_cust_' + crypto.randomBytes(24).toString('hex');

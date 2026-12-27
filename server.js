@@ -14,6 +14,7 @@ const stripe = require('./src/stripe');
 const { loadPricing } = require('./src/pricing');
 const { createUsageTap } = require('./src/usage');
 const { envNumber, microsToUsd } = require('./src/util');
+const { sendPasswordResetEmail } = require('./src/mailer');
 
 // ------------------------------------------------------------
 // Logger
@@ -641,6 +642,54 @@ app.post('/api/auth/login', async (req, res) => {
     expiresInMs: CUSTOMER_SESSION_TTL_MS,
     customer: { id: customer.id, email: customer.email, plan: customer.plan },
   });
+});
+
+// Forgot password: emails a one-time reset link. The response is the same whether or not the email exists.
+const PASSWORD_RESET_TTL_MS = Number(process.env.PASSWORD_RESET_TTL_MS || 60 * 60 * 1000);
+const sha256Hex = (value) => crypto.createHash('sha256').update(value).digest('hex');
+
+app.post('/api/auth/forgot-password', async (req, res) => {
+  const email = normalizeEmail(req.body && req.body.email);
+  const generic = {
+    ok: true,
+    message: 'If an account exists for that email, we have sent a password reset link. Check your inbox.',
+  };
+  if (!email) return res.json(generic);
+
+  const customers = await db.findCustomersByEmail(email);
+  for (const customer of customers) {
+    const token = crypto.randomBytes(32).toString('hex');
+    await db.createPasswordReset(customer.id, sha256Hex(token), Date.now() + PASSWORD_RESET_TTL_MS);
+    const link = `${PUBLIC_URL}/reset-password.html?token=${token}`;
+    try {
+      const sent = await sendPasswordResetEmail({ to: email, username: customer.username, link });
+      if (!sent) {
+        // SMTP not configured: log the link so local development can still complete the flow.
+        logger.warn({ customerId: customer.id, link }, 'SMTP is not configured; password reset link logged instead of emailed');
+      }
+    } catch (err) {
+      logger.error({ err: err.message, customerId: customer.id }, 'Failed to send password reset email');
+    }
+  }
+  res.json(generic);
+});
+
+// Reset password: consumes a reset token and sets the new password. All sessions for the account are ended.
+app.post('/api/auth/reset-password', async (req, res) => {
+  const token = String((req.body && req.body.token) || '').trim();
+  const password = String((req.body && req.body.password) || '');
+  if (!/^[a-f0-9]{64}$/.test(token)) {
+    return sendError(res, req, 400, 'This reset link is invalid or has expired. Request a new one.', 'invalid_request_error');
+  }
+  if (password.length < 8 || password.length > 128) {
+    return sendError(res, req, 400, 'Password must be 8 to 128 characters.', 'invalid_request_error');
+  }
+  const salt = newSalt();
+  const ok = await db.resetPassword(sha256Hex(token), hashPassword(password, salt), salt);
+  if (!ok) {
+    return sendError(res, req, 400, 'This reset link is invalid or has expired. Request a new one.', 'invalid_request_error');
+  }
+  res.json({ ok: true, message: 'Your password has been updated. You can log in now.' });
 });
 
 // Logout: invalidate the current session.

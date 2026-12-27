@@ -92,6 +92,14 @@ function openStore(file) {
     );
   `);
 
+  // Password reset tokens. Only the SHA-256 hash of each token is stored.
+  db.exec(`CREATE TABLE IF NOT EXISTS password_resets (
+    token_hash TEXT PRIMARY KEY,
+    customer_id INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER
+  )`);
+
   // One row per paid credit purchase (Stripe session), so each payment is credited only once.
   db.exec(`CREATE TABLE IF NOT EXISTS credit_purchases (
     session_id TEXT PRIMARY KEY,
@@ -453,6 +461,27 @@ function openStore(file) {
       const expected = hashPassword(password, row.password_salt);
       if (!safeEqual(expected, row.password_hash)) return null;
       return { id: row.id, email: row.email, plan: row.plan, status: row.status };
+    },
+
+    // Password reset
+    findCustomersByEmail(email) {
+      return db.prepare("SELECT id, email, username, status FROM customers WHERE email = ? AND status = 'active'").all(email);
+    },
+
+    createPasswordReset(customerId, tokenHash, expiresAt) {
+      db.prepare('INSERT INTO password_resets (token_hash, customer_id, expires_at) VALUES (?, ?, ?)')
+        .run(tokenHash, customerId, expiresAt);
+    },
+
+    // Sets the new password if the token is valid, unused and not expired. Returns true on success.
+    resetPassword(tokenHash, passwordHash, passwordSalt) {
+      const row = db.prepare('SELECT customer_id, expires_at, used_at FROM password_resets WHERE token_hash = ?').get(tokenHash);
+      if (!row || row.used_at || row.expires_at <= Date.now()) return false;
+      db.prepare('UPDATE customers SET password_hash = ?, password_salt = ? WHERE id = ?')
+        .run(passwordHash, passwordSalt, row.customer_id);
+      db.prepare('UPDATE password_resets SET used_at = ? WHERE token_hash = ?').run(Date.now(), tokenHash);
+      db.prepare('DELETE FROM customer_sessions WHERE customer_id = ?').run(row.customer_id);
+      return true;
     },
 
     // Customer sessions (persistent)

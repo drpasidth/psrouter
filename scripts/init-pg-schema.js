@@ -84,6 +84,13 @@ CREATE TABLE IF NOT EXISTS customer_sessions (
   expires_at BIGINT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash TEXT PRIMARY KEY,
+  customer_id BIGINT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  used_at BIGINT
+);
+
 CREATE TABLE IF NOT EXISTS credit_purchases (
   session_id TEXT PRIMARY KEY,
   customer_id BIGINT NOT NULL,
