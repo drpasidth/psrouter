@@ -715,6 +715,24 @@ app.put('/api/dashboard/models', requireCustomerAuth, (req, res) => {
   res.json({ selectedModels: models });
 });
 
+// Older dashboards call PUT /api/dashboard/model with one { provider, model } (or nothing to clear).
+// Keep that working: it replaces the list with that one model.
+app.put('/api/dashboard/model', requireCustomerAuth, (req, res) => {
+  const body = req.body || {};
+  const provider = body.provider ? String(body.provider).trim().toLowerCase() : '';
+  const model = body.model ? String(body.model).trim() : '';
+  if (!provider && !model) {
+    db.setAllowedModels(req.customer.id, []);
+    return res.json({ selectedModel: null });
+  }
+  const catalog = require('./config/model-prices.json').models || [];
+  if (!catalog.some((m) => m.provider === provider && m.match === model)) {
+    return sendError(res, req, 400, 'Choose a model from the model list.', 'invalid_request_error');
+  }
+  db.setAllowedModels(req.customer.id, [{ provider, model }]);
+  res.json({ selectedModel: { provider, model } });
+});
+
 // List API keys for the customer (currently one key per customer).
 app.get('/api/dashboard/api-keys', requireCustomerAuth, (req, res) => {
   res.json({
