@@ -70,6 +70,14 @@ async function getCustomer(id, client = pool) {
 }
 
 module.exports = {
+  // Verify admin credentials stored in admin_users table
+  async verifyAdmin(username, password) {
+    const { rows } = await pool.query('SELECT password_hash, password_salt FROM admin_users WHERE username = $1', [username]);
+    const row = rows[0];
+    if (!row) return false;
+    const computed = hashPassword(password, row.password_salt);
+    return safeEqual(computed, row.password_hash);
+  },
   PLANS,
 
   // Checks the connection and loads admin settings into the cache. Throws if the schema is missing.
@@ -87,6 +95,22 @@ module.exports = {
 
   async close() {
     await pool.end();
+  },
+
+  // ----- Key/value settings (AI provider keys, custom model catalog) -----
+  async getAppSetting(key) {
+    await pool.query(`CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+    const { rows } = await pool.query('SELECT value FROM app_settings WHERE key = $1', [key]);
+    return rows[0] ? rows[0].value : null;
+  },
+
+  async setAppSetting(key, value) {
+    await pool.query(
+      `INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2, $3)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
+      [key, value, new Date().toISOString()]
+    );
   },
 
   // ----- Customers -----
@@ -163,7 +187,36 @@ module.exports = {
   },
 
   async setAllowedModels(customerId, models) {
+    // Store allowed models for the customer's API key
     await pool.query('UPDATE customers SET allowed_models = $1 WHERE id = $2', [JSON.stringify(models), customerId]);
+  },
+
+  // Save a catalog of models for a customer
+  async saveModelCatalog(customerId, models) {
+    // Store the model catalog for a customer
+    const json = JSON.stringify(models);
+    await pool.query(
+      `INSERT INTO model_catalogs (customer_id, models, created_at) VALUES ($1, $2, $3)
+       ON CONFLICT (customer_id) DO UPDATE SET models = EXCLUDED.models, created_at = EXCLUDED.created_at`,
+      [customerId, json, new Date().toISOString()]
+    );
+  },
+
+  // Retrieve a customer's model catalog
+  async getModelCatalog(customerId) {
+    const { rows } = await pool.query('SELECT models FROM model_catalogs WHERE customer_id = $1', [customerId]);
+    if (rows.length === 0) return null;
+    return rows[0].models; // JSON string
+  },
+
+  async hasUsername(username) {
+    // models is array of {provider, model}
+    const json = JSON.stringify(models);
+    await pool.query(
+      `INSERT INTO model_catalogs (customer_id, models, created_at) VALUES ($1, $2, $3)
+       ON CONFLICT (customer_id) DO UPDATE SET models = EXCLUDED.models, created_at = EXCLUDED.created_at`,
+      [customerId, json, new Date().toISOString()]
+    );
   },
 
   async hasUsername(username) {

@@ -210,12 +210,124 @@ const envMarkupMode = process.env.PRICE_MARKUP_MODE;
 const envMarkupValue = process.env.PRICE_MARKUP_VALUE !== undefined
   ? envNumber('PRICE_MARKUP_VALUE', 0.3)
   : undefined;
+// ------------------------------------------------------------------
+// AI providers and model catalog, managed by the superuser.
+// Provider keys/base URLs saved in the admin area override the .env values.
+// Models added in the admin area are merged with config/model-prices.json
+// (an admin entry with the same provider + match replaces the file entry).
+// ------------------------------------------------------------------
+const PROVIDERS_SETTING = 'ai_providers';
+const CUSTOM_MODELS_SETTING = 'ai_custom_models';
+const HIDDEN_MODELS_SETTING = 'ai_hidden_models';
+
+let customModels = []; // [{ provider, match, inputPerMTok, outputPerMTok }] added in the admin area
+let hiddenModels = []; // [{ provider, match }] price-file models removed from the PSRouter list
+let catalog = []; // merged catalog: used for pricing and for the customer model list
+
+function fileCatalog() {
+  return require('./config/model-prices.json').models || [];
+}
+
+function currentCatalog() {
+  return catalog;
+}
+
+// Price shown to customers: provider price plus the admin markup (same rule as billing in src/pricing.js).
+// percentage: price x (1 + markupValue); dollar: price + markupValue per 1M tokens.
+function sellPerMTok(perMTok) {
+  if (perMTok === null || perMTok === undefined) return null;
+  const s = db.getAdminSettings();
+  const v = Number(s.markupValue);
+  const sell = s.markupMode === 'dollar' ? perMTok + v : perMTok * (1 + v);
+  return Math.round(sell * 1e6) / 1e6;
+}
+
+function rebuildCatalog() {
+  const key = (m) => m.provider + '\u0000' + m.match;
+  const adminKeys = new Set(customModels.map(key));
+  const hiddenKeys = new Set(hiddenModels.map(key));
+  const merged = fileCatalog()
+    .filter((m) => !adminKeys.has(key(m)) && !hiddenKeys.has(key(m)))
+    .map((m) => ({ ...m, source: 'file' }))
+    .concat(customModels.map((m) => ({ ...m, source: 'admin' })));
+  catalog = merged;
+  pricing.setModels(merged);
+}
+
+async function loadSavedProviders() {
+  try {
+    const raw = await db.getAppSetting(PROVIDERS_SETTING);
+    const saved = raw ? JSON.parse(raw) : {};
+    return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+  } catch (err) {
+    return {};
+  }
+}
+
+function applyProviderOverride(name, entry) {
+  const provider = PROVIDERS[name];
+  if (!provider || !entry) return;
+  if (typeof entry.apiKey === 'string') provider.apiKey = entry.apiKey.trim();
+  if (typeof entry.baseURL === 'string' && entry.baseURL) provider.baseURL = entry.baseURL;
+}
+
+// Providers added in the admin area (for example ASI). Each is OpenAI-compatible: { name, baseURL }.
+const CUSTOM_PROVIDERS_SETTING = 'ai_custom_providers';
+let customProviders = [];
+const PROVIDER_NAME_PATTERN = /^[a-z][a-z0-9-]{1,31}$/;
+
+async function loadCustomProviders() {
+  try {
+    const raw = await db.getAppSetting(CUSTOM_PROVIDERS_SETTING);
+    const list = raw ? JSON.parse(raw) : [];
+    customProviders = Array.isArray(list)
+      ? list.filter((p) => p && PROVIDER_NAME_PATTERN.test(p.name) && typeof p.baseURL === 'string' && !PROVIDERS[p.name])
+      : [];
+  } catch (err) {
+    logger.error({ error: err.message }, 'Could not read custom providers; ignoring them');
+    customProviders = [];
+  }
+  for (const p of customProviders) {
+    PROVIDERS[p.name] = { baseURL: p.baseURL, apiKey: '' };
+  }
+}
+
+async function loadAdminCatalogSettings() {
+  await loadCustomProviders();
+  for (const [name, entry] of Object.entries(await loadSavedProviders())) {
+    applyProviderOverride(name, entry);
+  }
+  try {
+    const raw = await db.getAppSetting(CUSTOM_MODELS_SETTING);
+    const list = raw ? JSON.parse(raw) : [];
+    customModels = Array.isArray(list) ? list : [];
+  } catch (err) {
+    logger.error({ error: err.message }, 'Could not read custom model catalog; ignoring it');
+    customModels = [];
+  }
+  try {
+    const raw = await db.getAppSetting(HIDDEN_MODELS_SETTING);
+    const list = raw ? JSON.parse(raw) : [];
+    hiddenModels = Array.isArray(list) ? list : [];
+  } catch (err) {
+    logger.error({ error: err.message }, 'Could not read hidden model list; ignoring it');
+    hiddenModels = [];
+  }
+  rebuildCatalog();
+}
+
+async function saveCatalogSettings() {
+  await db.setAppSetting(CUSTOM_MODELS_SETTING, JSON.stringify(customModels));
+  await db.setAppSetting(HIDDEN_MODELS_SETTING, JSON.stringify(hiddenModels));
+}
+
 // Store startup: connect to PostgreSQL (when configured) and seed the markup from env on first run.
 const storeReady = (async () => {
   if (typeof db.init === 'function') await db.init();
   if (!db.getAdminSettings().updatedAt && (envMarkupMode !== undefined || envMarkupValue !== undefined)) {
     await db.setAdminSettings(envMarkupMode || 'percentage', envMarkupValue !== undefined ? envMarkupValue : 0.3);
   }
+  await loadAdminCatalogSettings();
 })();
 
 // ------------------------------------------------------------
@@ -778,8 +890,12 @@ app.get('/api/dashboard/usage', requireCustomerAuth, async (req, res) => {
 
 // Get list of pricing models (static config)
 app.get('/api/models', requireCustomerAuth, (req, res) => {
-  const models = require('./config/model-prices.json');
-  // The catalog only changes on deploy, so let the browser reuse it for a few minutes.
+  const models = currentCatalog().map(({ source, ...m }) => ({
+    ...m,
+    inputPerMTok: sellPerMTok(m.inputPerMTok),
+    outputPerMTok: sellPerMTok(m.outputPerMTok),
+  }));
+  // The catalog changes only when the admin edits it, so let the browser reuse it for a few minutes.
   res.set('Cache-Control', 'private, max-age=300');
   res.json({ models });
 });
@@ -787,12 +903,41 @@ app.get('/api/models', requireCustomerAuth, (req, res) => {
 // Set the models this account's API key may use. Replaces the whole list.
 // Body: { models: [{ provider, model }, ...] }. Every entry must come from the model catalog.
 // An empty list means the key can use no models.
+// Set the models this account's API key may use. Replaces the whole list.
 app.put('/api/dashboard/models', requireCustomerAuth, async (req, res) => {
+
   const input = req.body && req.body.models;
   if (!Array.isArray(input) || input.length > 200) {
     return sendError(res, req, 400, 'Send "models" as a list of { provider, model } (at most 200).', 'invalid_request_error');
   }
-  const catalog = require('./config/model-prices.json').models || [];
+  const catalog = currentCatalog();
+  const seen = new Set();
+  const models = [];
+  for (const item of input) {
+    const provider = item && item.provider ? String(item.provider).trim().toLowerCase() : '';
+    const model = item && item.model ? String(item.model).trim() : '';
+    // Match ignoring case, then store the catalog's own spelling so the dashboard can match it back.
+    const entry = catalog.find((m) => String(m.provider).toLowerCase() === provider && m.match === model);
+    if (!entry) {
+      return sendError(res, req, 400, 'Choose models from the model list.', 'invalid_request_error');
+    }
+    const id = entry.provider + ':' + entry.match;
+    if (!seen.has(id)) {
+      seen.add(id);
+      models.push({ provider: entry.provider, model: entry.match });
+    }
+  }
+  await db.setAllowedModels(req.customer.id, models);
+  res.json({ selectedModels: models });
+});
+
+// Create a catalog entry for the selected models of this customer.
+app.post('/api/dashboard/catalog', requireCustomerAuth, async (req, res) => {
+  const input = req.body && req.body.models;
+  if (!Array.isArray(input) || input.length > 200) {
+    return sendError(res, req, 400, 'Send "models" as a list of { provider, model } (at most 200).', 'invalid_request_error');
+  }
+  const catalog = currentCatalog();
   const seen = new Set();
   const models = [];
   for (const item of input) {
@@ -807,8 +952,16 @@ app.put('/api/dashboard/models', requireCustomerAuth, async (req, res) => {
       models.push({ provider, model });
     }
   }
-  await db.setAllowedModels(req.customer.id, models);
-  res.json({ selectedModels: models });
+  // Save catalog for this customer
+  await db.saveModelCatalog(req.customer.id, models);
+  res.json({ ok: true });
+});
+
+// Retrieve the saved model catalog for the authenticated customer.
+app.get('/api/dashboard/catalog', requireCustomerAuth, async (req, res) => {
+  const raw = await db.getModelCatalog(req.customer.id);
+  const models = raw ? JSON.parse(raw) : [];
+  res.json({ models });
 });
 
 // Older dashboards call PUT /api/dashboard/model with one { provider, model } (or nothing to clear).
@@ -821,7 +974,7 @@ app.put('/api/dashboard/model', requireCustomerAuth, async (req, res) => {
     await db.setAllowedModels(req.customer.id, []);
     return res.json({ selectedModel: null });
   }
-  const catalog = require('./config/model-prices.json').models || [];
+  const catalog = currentCatalog();
   if (!catalog.some((m) => m.provider === provider && m.match === model)) {
     return sendError(res, req, 400, 'Choose a model from the model list.', 'invalid_request_error');
   }
@@ -923,13 +1076,26 @@ async function grantPaidCredit(session) {
 }
 
 // Login: validate credentials and issue an admin session token.
-app.post('/api/admin/login', (req, res) => {
+app.post('/api/admin/login', async (req, res) => {
+  // Superuser login can be configured via .env (ADMIN_USERNAME/ADMIN_PASSWORD) **or** stored in the PostgreSQL admin_users table.
   if (!ADMIN_USERNAME || !ADMIN_PASSWORD) {
-    return sendError(res, req, 503, 'Admin login is not configured. Set ADMIN_USERNAME and ADMIN_PASSWORD.', 'not_configured');
-  }
-  const { username, password } = req.body || {};
-  if (String(username) !== ADMIN_USERNAME || String(password) !== ADMIN_PASSWORD) {
-    return sendError(res, req, 401, 'Invalid admin username or password.', 'authentication_error');
+    // If env vars are missing, try DB lookup (only works when PostgreSQL store is active).
+    if (db && typeof db.verifyAdmin === 'function') {
+      const { username, email, password } = req.body || {};
+      const loginUser = username ?? email;
+      const ok = await db.verifyAdmin(loginUser, password);
+      if (!ok) {
+        return sendError(res, req, 401, 'Invalid admin username or password.', 'authentication_error');
+      }
+    } else {
+      return sendError(res, req, 503, 'Admin login is not configured. Set ADMIN_USERNAME and ADMIN_PASSWORD, or ensure admin_users table exists.', 'not_configured');
+    }
+  } else {
+    const { username, email, password } = req.body || {};
+    const loginUser = username ?? email;
+    if (String(loginUser) !== ADMIN_USERNAME || String(password) !== ADMIN_PASSWORD) {
+      return sendError(res, req, 401, 'Invalid admin username or password.', 'authentication_error');
+    }
   }
   const token = newAdminToken();
   adminSessions.set(token, { username: ADMIN_USERNAME, expiresAt: Date.now() + ADMIN_SESSION_TTL_MS });
@@ -977,6 +1143,245 @@ app.post('/api/admin/settings', requireAdminAuth, express.json({ limit: '100kb' 
     markupValue: updated.markupValue,
     updatedAt: updated.updatedAt,
   });
+});
+
+// ------------------------------------------------------------------
+// Admin: AI providers (API keys and base URLs) and the model catalog.
+// Keys are never returned in full; the admin sees only a short preview.
+// ------------------------------------------------------------------
+function previewKey(key) {
+  if (!key) return '';
+  return key.length <= 10 ? '••••' : key.slice(0, 6) + '…' + key.slice(-4);
+}
+
+function providerSummary(name, saved) {
+  const p = PROVIDERS[name];
+  return {
+    name,
+    baseURL: p.baseURL,
+    hasKey: !!p.apiKey,
+    keyPreview: previewKey(p.apiKey),
+    savedInAdmin: !!saved[name],
+    custom: customProviders.some((p) => p.name === name),
+  };
+}
+
+app.get('/api/admin/providers', requireAdminAuth, async (req, res) => {
+  const saved = await loadSavedProviders();
+  res.json({ providers: Object.keys(PROVIDERS).map((name) => providerSummary(name, saved)) });
+});
+
+// Adds an OpenAI-compatible provider. Body: { name, baseURL, apiKey? }
+app.post('/api/admin/providers', requireAdminAuth, async (req, res) => {
+  const body = req.body || {};
+  const name = String(body.name || '').trim().toLowerCase();
+  const baseURL = String(body.baseURL || '').trim().replace(/\/+$/, '');
+  const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+  if (!PROVIDER_NAME_PATTERN.test(name)) {
+    return sendError(res, req, 400, 'Provider name must be 2-32 characters: lowercase letters, digits or hyphens, starting with a letter.', 'invalid_request_error');
+  }
+  if (PROVIDERS[name]) {
+    return sendError(res, req, 409, 'A provider with that name already exists.', 'invalid_request_error');
+  }
+  if (!/^https?:\/\/[^\s/]+/.test(baseURL)) {
+    return sendError(res, req, 400, 'Base URL must start with http:// or https://.', 'invalid_request_error');
+  }
+  // Persist first, then change the running configuration.
+  const nextCustom = [...customProviders, { name, baseURL }];
+  await db.setAppSetting(CUSTOM_PROVIDERS_SETTING, JSON.stringify(nextCustom));
+  const saved = await loadSavedProviders();
+  if (apiKey) {
+    saved[name] = { apiKey };
+    await db.setAppSetting(PROVIDERS_SETTING, JSON.stringify(saved));
+  }
+  customProviders = nextCustom;
+  PROVIDERS[name] = { baseURL, apiKey: '' };
+  applyProviderOverride(name, { apiKey });
+  logger.info({ requestId: req.requestId, provider: name, baseURL }, 'Admin added AI provider');
+  res.status(201).json({ provider: providerSummary(name, saved) });
+});
+
+// Body: { apiKey?: string, clearKey?: boolean, baseURL?: string }. Empty apiKey leaves the saved key unchanged.
+app.put('/api/admin/providers/:name', requireAdminAuth, async (req, res) => {
+  const name = String(req.params.name || '').toLowerCase();
+  if (!PROVIDERS[name]) {
+    return sendError(res, req, 404, 'Unknown provider.', 'not_found');
+  }
+  const body = req.body || {};
+  const saved = await loadSavedProviders();
+  const entry = { ...(saved[name] || {}) };
+  if (body.clearKey === true) {
+    entry.apiKey = '';
+  } else if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
+    entry.apiKey = body.apiKey.trim();
+  }
+  if (typeof body.baseURL === 'string' && body.baseURL.trim()) {
+    const url = body.baseURL.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\/[^\s/]+/.test(url)) {
+      return sendError(res, req, 400, 'Base URL must start with http:// or https://.', 'invalid_request_error');
+    }
+    entry.baseURL = url;
+  }
+  if (Object.keys(entry).length === 0 && body.clearKey !== true) {
+    return sendError(res, req, 400, 'Nothing to update.', 'invalid_request_error');
+  }
+  saved[name] = entry;
+  await db.setAppSetting(PROVIDERS_SETTING, JSON.stringify(saved));
+  applyProviderOverride(name, entry);
+  logger.info({ requestId: req.requestId, provider: name, changes: Object.keys(body) }, 'Admin updated AI provider');
+  res.json({ provider: providerSummary(name, saved) });
+});
+
+// Lists the models the provider offers, so the admin can pick ones to add. Prices are filled in when the provider reports them.
+app.get('/api/admin/providers/:name/models', requireAdminAuth, async (req, res) => {
+  const name = String(req.params.name || '').toLowerCase();
+  const provider = PROVIDERS[name];
+  if (!provider) return sendError(res, req, 404, 'Unknown provider.', 'not_found');
+  if (!provider.apiKey) {
+    return sendError(res, req, 400, 'Save an API key for this provider first.', 'invalid_request_error');
+  }
+  try {
+    const upstream = await fetch(`${provider.baseURL}/models`, {
+      headers: { authorization: `Bearer ${provider.apiKey}` },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!upstream.ok) {
+      return sendError(res, req, 502, `The provider answered with HTTP ${upstream.status}. Check the API key.`, 'provider_error');
+    }
+    const body = await upstream.json();
+    const perMTok = (value) => {
+      const n = Number(value) * 1e6;
+      return Number.isFinite(n) && n >= 0 ? Math.round(n * 1e6) / 1e6 : null;
+    };
+    // When the provider does not report prices, use the saved price for the
+    // longest matching model id from this provider's catalog (same rule as billing).
+    // Empty-match default entries are ignored here so they don't price every model.
+    const catalogPrice = (id) => {
+      const lower = id.toLowerCase();
+      let best = null;
+      for (const e of currentCatalog()) {
+        const match = String(e.match || '').toLowerCase();
+        if (e.provider !== name || !match || !lower.startsWith(match)) continue;
+        if (!best || match.length > String(best.match).length) best = e;
+      }
+      return best;
+    };
+    const models = (Array.isArray(body.data) ? body.data : [])
+      .filter((m) => m && typeof m.id === 'string' && m.id)
+      .slice(0, 5000)
+      .map((m) => {
+        const reported = m.pricing ? { input: perMTok(m.pricing.prompt), output: perMTok(m.pricing.completion) } : null;
+        if (reported && reported.input !== null && reported.output !== null) {
+          return { id: m.id, inputPerMTok: reported.input, outputPerMTok: reported.output, priceSource: 'provider' };
+        }
+        const known = catalogPrice(m.id);
+        if (known) {
+          return { id: m.id, inputPerMTok: known.inputPerMTok, outputPerMTok: known.outputPerMTok, priceSource: known.source === 'admin' ? 'admin' : 'file' };
+        }
+        return { id: m.id, inputPerMTok: null, outputPerMTok: null, priceSource: null };
+      });
+    // inputPerMTok/outputPerMTok stay as the provider price (used to add the model to the catalog).
+    // psrouterInputPerMTok/psrouterOutputPerMTok are the price customers pay, with the markup.
+    res.json({
+      provider: name,
+      models: models.map((m) => ({
+        ...m,
+        psrouterInputPerMTok: sellPerMTok(m.inputPerMTok),
+        psrouterOutputPerMTok: sellPerMTok(m.outputPerMTok),
+      })),
+    });
+  } catch (err) {
+    logger.warn({ requestId: req.requestId, provider: name, error: err.message }, 'Could not list provider models');
+    sendError(res, req, 502, 'Could not reach the provider. Check the base URL and API key.', 'provider_error');
+  }
+});
+
+// Model catalog: the models customers can pick. Admin entries are merged with the price file.
+app.get('/api/admin/models', requireAdminAuth, (req, res) => {
+  // inputPerMTok/outputPerMTok are the saved provider prices; psrouter* include the markup customers pay.
+  res.json({
+    models: currentCatalog().map((m) => ({
+      ...m,
+      psrouterInputPerMTok: sellPerMTok(m.inputPerMTok),
+      psrouterOutputPerMTok: sellPerMTok(m.outputPerMTok),
+    })),
+  });
+});
+
+// Body: { provider, match, inputPerMTok, outputPerMTok }. match is the exact model id sent upstream.
+app.post('/api/admin/models', requireAdminAuth, async (req, res) => {
+  const body = req.body || {};
+  const provider = String(body.provider || '').trim().toLowerCase();
+  const match = String(body.match || '').trim();
+  const input = Number(body.inputPerMTok);
+  const output = Number(body.outputPerMTok);
+  if (!PROVIDERS[provider]) {
+    return sendError(res, req, 400, 'Choose a valid provider.', 'invalid_request_error');
+  }
+  if (!match || match.length > 200) {
+    return sendError(res, req, 400, 'Enter the model id (1-200 characters).', 'invalid_request_error');
+  }
+  if (!Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0) {
+    return sendError(res, req, 400, 'Prices must be non-negative numbers (USD per 1M tokens).', 'invalid_request_error');
+  }
+  const entry = { provider, match, inputPerMTok: input, outputPerMTok: output };
+  customModels = customModels.filter((m) => !(m.provider === provider && m.match === match));
+  customModels.push(entry);
+  hiddenModels = hiddenModels.filter((m) => !(m.provider === provider && m.match === match));
+  await saveCatalogSettings();
+  rebuildCatalog();
+  logger.info({ requestId: req.requestId, provider, model: match }, 'Admin saved model');
+  res.status(201).json({ model: { ...entry, source: 'admin' }, catalogSize: currentCatalog().length });
+});
+
+// Removes a model from the PSRouter list: DELETE /api/admin/models?provider=openrouter&match=openai/gpt-4o
+// Admin-added models are deleted. Price-file models are hidden, so customers can no longer select them.
+app.delete('/api/admin/models', requireAdminAuth, async (req, res) => {
+  const provider = String(req.query.provider || '').trim().toLowerCase();
+  const match = String(req.query.match || '').trim();
+  const isSame = (m) => m.provider === provider && m.match === match;
+  const wasAdmin = customModels.some(isSame);
+  const inFile = fileCatalog().some(isSame);
+  if (!wasAdmin && !inFile) {
+    return sendError(res, req, 404, 'No model with that provider and id in PSRouter.', 'not_found');
+  }
+  customModels = customModels.filter((m) => !isSame(m));
+  if (inFile && !hiddenModels.some(isSame)) hiddenModels.push({ provider, match });
+  await saveCatalogSettings();
+  rebuildCatalog();
+  logger.info({ requestId: req.requestId, provider, model: match, hidden: inFile }, 'Admin removed model');
+  res.json({ deleted: true, hiddenFromPriceFile: inFile });
+});
+
+// Saved snapshot of the PSRouter model list (admin "Save catalog" / "View catalog").
+const CATALOG_SNAPSHOT_SETTING = 'ai_catalog_snapshot';
+
+app.get('/api/admin/catalog-snapshot', requireAdminAuth, async (req, res) => {
+  const raw = await db.getAppSetting(CATALOG_SNAPSHOT_SETTING);
+  const snap = raw ? JSON.parse(raw) : null;
+  // Snapshots saved before PSRouter prices were stored get them computed from the current markup.
+  const models = snap ? snap.models.map((m) => ({
+    ...m,
+    psrouterInputPerMTok: m.psrouterInputPerMTok !== undefined ? m.psrouterInputPerMTok : sellPerMTok(m.inputPerMTok),
+    psrouterOutputPerMTok: m.psrouterOutputPerMTok !== undefined ? m.psrouterOutputPerMTok : sellPerMTok(m.outputPerMTok),
+  })) : [];
+  res.json({ savedAt: snap ? snap.savedAt : null, models });
+});
+
+app.post('/api/admin/catalog-snapshot', requireAdminAuth, async (req, res) => {
+  const models = currentCatalog().map((m) => ({
+    provider: m.provider,
+    match: m.match,
+    inputPerMTok: m.inputPerMTok,
+    outputPerMTok: m.outputPerMTok,
+    psrouterInputPerMTok: sellPerMTok(m.inputPerMTok),
+    psrouterOutputPerMTok: sellPerMTok(m.outputPerMTok),
+    source: m.source,
+  }));
+  const savedAt = new Date().toISOString();
+  await db.setAppSetting(CATALOG_SNAPSHOT_SETTING, JSON.stringify({ savedAt, models }));
+  logger.info({ requestId: req.requestId, count: models.length }, 'Admin saved model catalog snapshot');
+  res.status(201).json({ savedAt, count: models.length });
 });
 
 // List all customers with usage (admin only).
@@ -1460,14 +1865,14 @@ if (require.main === module) {
   if (!ROUTER_API_KEY && !ALLOW_UNAUTHENTICATED) {
     logger.warn('PSROUTER_API_KEY is not set: only customer keys will be accepted on /v1 requests.');
   }
-  for (const [name, cfg] of Object.entries(PROVIDERS)) {
-    if (!cfg.apiKey) logger.warn({ provider: name }, 'No API key configured for provider');
-  }
   if (!STRIPE_SECRET_KEY) logger.warn('STRIPE_SECRET_KEY is not set: paid checkout is disabled');
-  if (pricing.entryCount === 0) logger.warn({ file: PRICE_FILE }, 'No model prices loaded: global default prices apply to every request');
 
   storeReady
     .then(() => {
+      for (const [name, cfg] of Object.entries(PROVIDERS)) {
+        if (!cfg.apiKey) logger.warn({ provider: name }, 'No API key configured for provider (set it in the admin area or .env)');
+      }
+      if (pricing.entryCount === 0) logger.warn({ file: PRICE_FILE }, 'No model prices loaded: global default prices apply to every request');
       app.listen(PORT, HOST, () => {
         logger.info({ port: PORT, host: HOST, defaultProvider: DEFAULT_PROVIDER, publicUrl: PUBLIC_URL, database: process.env.PGHOST ? 'postgresql' : 'sqlite' }, 'psrouter listening');
       });

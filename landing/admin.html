@@ -72,6 +72,8 @@
       padding: 24px; width: 100%; max-width: 420px;
     }
     .modal-card h3 { font-size: 1.1rem; margin-bottom: 16px; color: var(--accent); }
+    .modal-card.modal-wide { max-width: 900px; max-height: 90vh; display: flex; flex-direction: column; }
+    .modal-card.modal-wide .modal-scroll { overflow: auto; min-height: 0; flex: 1 1 auto; }
     .modal-card input, .modal-card select {
       width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border);
       background: var(--bg); color: var(--text); font-size: 0.95rem; font-family: inherit;
@@ -160,6 +162,25 @@
     }
     footer .container { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 
+    .inline-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .inline-form input, .inline-form select {
+      padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--text); font-size: 0.9rem; font-family: inherit; min-width: 0;
+    }
+    .inline-form input:focus, .inline-form select:focus { outline: none; border-color: var(--accent); }
+    .inline-form .grow { flex: 1 1 260px; }
+    .inline-form .narrow { width: 130px; }
+    .table-wrap { overflow-x: auto; }
+    .muted { color: var(--muted); font-size: 0.85rem; }
+    .section-gap { margin-top: 20px; }
+    .field {
+      padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--text); font-size: 0.85rem; font-family: inherit;
+      width: 100%; min-width: 200px; margin-top: 6px;
+    }
+    .field:focus { outline: none; border-color: var(--accent); }
+    .mono { font-family: ui-monospace, monospace; color: var(--text); word-break: break-all; }
+
     @media (max-width: 640px) {
       nav a { display: none; }
       .form-row { grid-template-columns: 1fr 1fr; }
@@ -233,6 +254,99 @@
           <p id="markup-updated" style="color:var(--muted);font-size:0.85rem;margin-top:10px;"></p>
         </div>
 
+        <!-- AI providers -->
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <h3 style="margin:0;">AI Providers</h3>
+            <button id="provider-add-toggle" class="btn btn-primary" type="button">+ Add AI Provider</button>
+          </div>
+          <p class="muted" style="margin:12px 0 16px;">Add the API key for each upstream provider. Keys are stored on the server and shown only as a short preview. Customers never see them.</p>
+          <form id="provider-form" hidden autocomplete="off" style="border:1px solid var(--border, #ddd);border-radius:8px;padding:12px;margin-bottom:16px;">
+            <p class="muted" style="margin-bottom:8px;">New provider must be OpenAI-compatible (chat completions and /models at the base URL).</p>
+            <div class="inline-form">
+              <input id="provider-name" class="narrow" type="text" maxlength="32" placeholder="Name, e.g. asi" required>
+              <input id="provider-url" class="grow" type="url" maxlength="300" placeholder="Base URL, e.g. https://api.asi1.ai/v1" required>
+            </div>
+            <div class="inline-form" style="margin-top:8px;">
+              <input id="provider-key" class="grow" type="password" maxlength="300" placeholder="API key (optional, can be added later)" autocomplete="new-password">
+            </div>
+            <div id="provider-form-status" class="status" hidden></div>
+            <div class="modal-actions" style="margin-top:8px;">
+              <button id="provider-cancel" class="btn btn-ghost" type="button">Cancel</button>
+              <button id="provider-save" class="btn btn-primary" type="submit">Add provider</button>
+            </div>
+          </form>
+          <div id="providers-status" class="status" hidden></div>
+          <div id="providers-list"></div>
+        </div>
+
+        <!-- Model catalog -->
+        <style>
+          .models-card {
+            width: 100vw;
+            max-width: none;
+            position: relative;
+            left: 50%;
+            margin-left: -50vw;
+            border-radius: 0;
+            box-sizing: border-box;
+            padding-left: 24px;
+            padding-right: 24px;
+          }
+          .model-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
+          .model-col { min-width: 0; }
+          .model-col h4 { font-size: 0.95rem; margin-bottom: 6px; }
+          .model-add-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+          .model-add-grid .span-2 { grid-column: 1 / -1; }
+          .model-add-grid button { grid-column: 1 / -1; }
+          @media (max-width: 900px) { .model-columns { grid-template-columns: 1fr; } }
+          th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+          th.sortable:hover { color: var(--text, inherit); text-decoration: underline; }
+          .sort-ind { font-size: 0.7em; color: var(--muted); }
+        </style>
+        <div class="card models-card">
+          <h3>AI Models</h3>
+          <div class="model-columns">
+
+            <!-- Left: models offered by upstream providers -->
+            <div class="model-col">
+              <h4>AI models from providers</h4>
+              <p class="muted" style="margin-bottom:12px;">Browse the model list of OpenAI, OpenRouter, Hugging Face and other providers. Click Used to fill in the add form.</p>
+              <div class="inline-form">
+                <select id="browse-provider" class="narrow"></select>
+                <input id="browse-filter" class="grow" type="text" placeholder="Filter by name (optional)">
+                <button id="browse-load" class="btn btn-ghost" type="button">Load list</button>
+              </div>
+              <div id="browse-status" class="status" hidden></div>
+              <div id="browse-list" class="table-wrap"></div>
+            </div>
+
+            <!-- Right: models PSRouter offers to customers -->
+            <div class="model-col">
+              <h4>PSRouter AI models</h4>
+              <p class="muted" style="margin-bottom:12px;">Customers can select these models. Prices are USD per 1M tokens, before markup. Remove a model to stop customers selecting it.</p>
+              <form id="model-form" class="model-add-grid" autocomplete="off">
+                <select id="model-provider"></select>
+                <input id="model-id" class="span-2" type="text" maxlength="200" placeholder="Model id, e.g. openai/gpt-4o-mini">
+                <input id="model-input" type="number" step="any" min="0" placeholder="Input $/1M">
+                <input id="model-output" type="number" step="any" min="0" placeholder="Output $/1M">
+                <button id="model-add" class="btn btn-primary" type="submit">Add model to PSRouter</button>
+              </form>
+              <div id="models-status" class="status" hidden></div>
+              <div class="model-bulk" style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px;flex-wrap:wrap;">
+                <span id="models-selected-count" class="muted">0 selected</span>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button id="catalog-save" class="btn btn-primary table-btn" type="button">Save catalog</button>
+                  <button id="catalog-view" class="btn btn-ghost table-btn" type="button">View catalog</button>
+                  <button id="models-remove-selected" class="btn btn-danger table-btn" type="button" disabled>Remove selected</button>
+                </div>
+              </div>
+              <div id="models-list" class="table-wrap"></div>
+            </div>
+
+          </div>
+        </div>
+
         <!-- Customers -->
         <div class="card">
           <h3>Customers</h3>
@@ -245,6 +359,20 @@
     </div>
 
   </main>
+
+  <!-- View saved catalog dialog -->
+  <div id="catalog-modal" class="modal" hidden>
+    <div class="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="catalog-title">
+      <h3 id="catalog-title">Saved PSRouter catalog</h3>
+      <p class="muted" id="catalog-saved-at" style="margin-bottom:12px;"></p>
+      <div class="modal-scroll">
+        <div id="catalog-view-body" class="table-wrap"></div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;margin-top:12px;">
+        <button id="catalog-close" class="btn btn-ghost" type="button">Close</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Edit customer dialog -->
   <div id="edit-modal" class="modal" hidden>
@@ -317,38 +445,77 @@
         const response = await fetch(url, { headers });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-          throw new Error((data.error && data.error.message) || 'Request failed.');
+          const err = new Error((data.error && data.error.message) || 'Request failed.');
+          err.status = response.status;
+          throw err;
         }
         return data;
       }
 
+      const usernameInput = document.getElementById('admin-username');
+      const passwordInput = document.getElementById('admin-password');
+
+      // Empties the login form and hides any login message.
+      function clearLoginForm() {
+        usernameInput.value = '';
+        passwordInput.value = '';
+        passwordInput.type = 'password';
+        adminToggleBtn.textContent = eyeOpen;
+        hideStatus(loginStatus);
+      }
+
       function showDashboard() {
+        clearLoginForm();
         loginScreen.hidden = true;
         dashboard.hidden = false;
       }
       function showLogin() {
+        adminToken = null;
+        localStorage.removeItem('psr_admin_token');
+        clearLoginForm();
         loginScreen.hidden = false;
         dashboard.hidden = true;
       }
 
+      function loadAll() {
+        loadMarkup();
+        loadCustomers();
+        loadProviders();
+        loadModels();
+      }
+
       // --- Login ---
       document.getElementById('login-btn').addEventListener('click', async () => {
-        const username = document.getElementById('admin-username').value.trim();
-        const password = document.getElementById('admin-password').value.trim();
+        const username = usernameInput.value.trim();
+        const password = passwordInput.value.trim();
         document.getElementById('login-btn').disabled = true;
         try {
           const data = await postJSON('/api/admin/login', { username, password });
           adminToken = data.token;
           localStorage.setItem('psr_admin_token', data.token);
           showDashboard();
-          loadMarkup();
-          loadCustomers();
+          loadAll();
         } catch (err) {
           setStatus(loginStatus, err.message, true);
+          passwordInput.value = '';
         } finally {
           document.getElementById('login-btn').disabled = false;
         }
       });
+
+      // Reuse a saved session after a page reload; drop it if the server no longer accepts it.
+      (async function restoreSession() {
+        const saved = localStorage.getItem('psr_admin_token');
+        if (!saved) return;
+        adminToken = saved;
+        try {
+          await getJSON('/api/admin/settings', adminToken);
+          showDashboard();
+          loadAll();
+        } catch (err) {
+          showLogin();
+        }
+      })();
 
       // Toggle password visibility
       const adminPwdInput = document.getElementById('admin-password');
@@ -381,30 +548,31 @@
       markupMode.addEventListener('change', () => {
         const isDollar = markupMode.value === 'dollar';
         markupUnit.textContent = isDollar ? '(USD per 1M tokens)' : '(% of cost)';
-        markupValue.placeholder = isDollar ? '0' : '0.3';
+        markupValue.placeholder = isDollar ? '0' : '30';
       });
 
       async function loadMarkup() {
         try {
           const j = await getJSON('/api/admin/settings', adminToken);
           markupMode.value = j.markupMode;
-          markupValue.value = j.markupValue;
+          // Stored as a fraction (0.05 = 5%). Show percentage mode as a percent.
+          markupValue.value = j.markupMode === 'percentage' ? Math.round(j.markupValue * 1e6) / 1e4 : j.markupValue;
           markupUnit.textContent = j.markupMode === 'dollar' ? '(USD per 1M tokens)' : '(% of cost)';
           markupUpdated.textContent = j.updatedAt ? 'Last updated: ' + new Date(j.updatedAt).toLocaleString() : '';
         } catch (err) {
-          if (err.message.includes('401')) {
-            showLogin();
-          }
+          if (err.status === 401) showLogin();
         }
       }
 
       saveMarkup.addEventListener('click', async () => {
         const mode = markupMode.value;
-        const value = Number(markupValue.value);
-        if (!Number.isFinite(value) || value < 0) {
+        const entered = Number(markupValue.value);
+        if (!Number.isFinite(entered) || entered < 0) {
           setStatus(markupStatus, 'Enter a valid non-negative number.', true);
           return;
         }
+        // Percentage mode: the user types 5 for 5%, the server stores 0.05.
+        const value = mode === 'percentage' ? entered / 100 : entered;
         saveMarkup.disabled = true;
         try {
           const j = await postJSON('/api/admin/settings', { markupMode: mode, markupValue: value }, adminToken);
@@ -479,7 +647,8 @@
                     <td>
                       <button type="button" class="btn btn-ghost table-btn" data-action="edit" data-id="${c.id}">Edit</button>
                       <button type="button" class="btn btn-ghost table-btn" data-action="suspend" data-id="${c.id}">${c.status === 'suspended' ? 'Activate' : 'Suspend'}</button>
-                      <button type="button" class="btn btn-danger table-btn" data-action="delete" data-id="${c.id}">Delete</button>
+                      <button type="button" class="btn btn-ghost table-btn" data-action="reset" data-id="${c.id}">Reset PW</button>
+                       <button type="button" class="btn btn-danger table-btn" data-action="delete" data-id="${c.id}">Delete</button>
                     </td>
                   </tr>
                 `).join('')}
@@ -488,7 +657,7 @@
           `;
           customersList.innerHTML = html;
         } catch (err) {
-          if (err.message.includes('401')) {
+          if (err.status === 401) {
             showLogin();
           } else {
             customersList.innerHTML = '<div class="status err">Failed to load customers.</div>';
@@ -533,6 +702,24 @@
           return;
         }
 
+        if (button.dataset.action === 'reset') {
+          // Trigger password reset email for the user.
+          if (!window.confirm(`Send a password reset email to ${customer.email}?`)) return;
+          button.disabled = true;
+          try {
+            const resp = await fetch('/api/auth/forgot-password', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ email: customer.email })
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) throw new Error(data.error?.message || 'Failed to send reset');
+            showCustomersMessage('Password reset email sent to ' + customer.email + '.', false);
+          } catch (err) {
+            showCustomersMessage(err.message, true);
+          } finally { button.disabled = false; }
+          return;
+        }
         if (button.dataset.action === 'delete') {
           if (!window.confirm(`Delete ${customer.email} permanently? Their API key and usage history will be removed. This cannot be undone.`)) return;
           button.disabled = true;
@@ -592,6 +779,450 @@
           setStatus(editStatus, err.message, true);
         } finally {
           editSave.disabled = false;
+        }
+      });
+
+      // --- Column sorting for the model tables ---
+      const sortState = {
+        browse: { key: 'id', dir: 1 },
+        models: { key: 'provider', dir: 1 },
+      };
+      const sortGetters = {
+        browse: { id: (m) => m.id, input: (m) => m.inputPerMTok, output: (m) => m.outputPerMTok },
+        models: { provider: (m) => m.provider, match: (m) => m.match, input: (m) => m.inputPerMTok, output: (m) => m.outputPerMTok, source: (m) => m.source },
+      };
+      function sortRows(rows, table) {
+        const state = sortState[table];
+        const get = sortGetters[table][state.key];
+        return rows.slice().sort((a, b) => {
+          const x = get(a);
+          const y = get(b);
+          // Empty values always go last, whatever the direction.
+          const xEmpty = x === null || x === undefined || x === '';
+          const yEmpty = y === null || y === undefined || y === '';
+          if (xEmpty || yEmpty) return xEmpty === yEmpty ? 0 : (xEmpty ? 1 : -1);
+          if (typeof x === 'number' && typeof y === 'number') return (x - y) * state.dir;
+          return String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: 'base' }) * state.dir;
+        });
+      }
+      function sortTh(table, key, label) {
+        const state = sortState[table];
+        const arrow = state.key === key ? (state.dir === 1 ? ' ▲' : ' ▼') : '';
+        return `<th class="sortable" data-sort-table="${table}" data-sort="${key}">${label}<span class="sort-ind">${arrow}</span></th>`;
+      }
+      // Clicking a header sorts by that column; clicking it again reverses the order.
+      function handleSortClick(event, table, onChange) {
+        const th = event.target.closest('th[data-sort]');
+        if (!th || th.dataset.sortTable !== table) return false;
+        const key = th.dataset.sort;
+        const state = sortState[table];
+        if (state.key === key) state.dir = -state.dir;
+        else { state.key = key; state.dir = 1; }
+        onChange();
+        return true;
+      }
+
+      // --- AI providers ---
+      const providersList = document.getElementById('providers-list');
+      const providersStatus = document.getElementById('providers-status');
+      const modelProvider = document.getElementById('model-provider');
+      const browseProvider = document.getElementById('browse-provider');
+      const browseFilter = document.getElementById('browse-filter');
+      const browseLoad = document.getElementById('browse-load');
+      const browseStatus = document.getElementById('browse-status');
+      const browseList = document.getElementById('browse-list');
+      const modelForm = document.getElementById('model-form');
+      const modelId = document.getElementById('model-id');
+      const modelInput = document.getElementById('model-input');
+      const modelOutput = document.getElementById('model-output');
+      const modelAdd = document.getElementById('model-add');
+      const modelsStatus = document.getElementById('models-status');
+      const modelsList = document.getElementById('models-list');
+      let browseRows = [];
+
+      const fmtPrice = (v) => (v === null || v === undefined ? 'n/a' : Number(v).toFixed(4).replace(/\.?0+$/, ''));
+
+      async function loadProviders() {
+        try {
+          const j = await adminRequest('GET', '/api/admin/providers');
+          const options = j.providers.map((p) => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)}</option>`).join('');
+          const current = modelProvider.value;
+          modelProvider.innerHTML = options;
+          browseProvider.innerHTML = options;
+          if (current) modelProvider.value = current;
+          providersList.innerHTML = `
+            <table>
+              <thead>
+                <tr><th>Provider</th><th>Base URL</th><th>API key</th><th>Actions</th></tr>
+              </thead>
+              <tbody>
+                ${j.providers.map((p) => `
+                  <tr data-provider="${escapeHtml(p.name)}">
+                    <td><strong>${escapeHtml(p.name)}</strong></td>
+                    <td><input class="field prov-url" type="text" value="${escapeHtml(p.baseURL)}"></td>
+                    <td>
+                      <span class="badge ${p.hasKey ? 'active' : 'inactive'}">${p.hasKey ? 'set' : 'not set'}</span>
+                      <span class="key-prefix">${escapeHtml(p.keyPreview)}</span>
+                      <input class="field prov-key" type="password" placeholder="Paste a new key" autocomplete="new-password">
+                    </td>
+                    <td style="white-space:nowrap;">
+                      <button type="button" class="btn btn-primary table-btn" data-action="save-provider">Save</button>
+                      <button type="button" class="btn btn-ghost table-btn" data-action="clear-key" ${p.hasKey ? '' : 'disabled'}>Remove key</button>
+                      <button type="button" class="btn btn-ghost table-btn" data-action="browse">Browse models</button>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          `;
+        } catch (err) {
+          if (err.status === 401) return showLogin();
+          providersList.innerHTML = '<div class="status err">Failed to load providers.</div>';
+        }
+      }
+
+      // Add a provider
+      const providerForm = document.getElementById('provider-form');
+      const providerAddToggle = document.getElementById('provider-add-toggle');
+      const providerName = document.getElementById('provider-name');
+      const providerUrl = document.getElementById('provider-url');
+      const providerKey = document.getElementById('provider-key');
+      const providerSave = document.getElementById('provider-save');
+      const providerFormStatus = document.getElementById('provider-form-status');
+
+      providerAddToggle.addEventListener('click', () => {
+        providerForm.hidden = !providerForm.hidden;
+        if (!providerForm.hidden) providerName.focus();
+      });
+      document.getElementById('provider-cancel').addEventListener('click', () => {
+        providerForm.hidden = true;
+        providerForm.reset();
+        hideStatus(providerFormStatus);
+      });
+      providerForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const name = providerName.value.trim().toLowerCase();
+        const baseURL = providerUrl.value.trim();
+        if (!/^[a-z][a-z0-9-]{1,31}$/.test(name)) {
+          return setStatus(providerFormStatus, 'Name must be 2-32 characters: lowercase letters, digits or hyphens, starting with a letter.', true);
+        }
+        if (!/^https?:\/\//.test(baseURL)) {
+          return setStatus(providerFormStatus, 'Base URL must start with http:// or https://.', true);
+        }
+        const body = { name, baseURL };
+        const key = providerKey.value.trim();
+        if (key) body.apiKey = key;
+        providerSave.disabled = true;
+        try {
+          await adminRequest('POST', '/api/admin/providers', body);
+          providerForm.reset();
+          providerForm.hidden = true;
+          hideStatus(providerFormStatus);
+          setStatus(providersStatus, 'Added provider ' + name + '.' + (key ? '' : ' Save an API key to use it.'), false);
+          await loadProviders();
+        } catch (err) {
+          if (err.status === 401) return showLogin();
+          setStatus(providerFormStatus, err.message, true);
+        } finally {
+          providerSave.disabled = false;
+        }
+      });
+
+      providersList.addEventListener('click', async (event) => {
+        const button = event.target.closest('button[data-action]');
+        if (!button) return;
+        const row = button.closest('tr[data-provider]');
+        const name = row.dataset.provider;
+        const action = button.dataset.action;
+
+        if (action === 'browse') {
+          browseProvider.value = name;
+          document.getElementById('browse-list').scrollIntoView({ behavior: 'smooth', block: 'center' });
+          loadUpstream();
+          return;
+        }
+
+        let body;
+        if (action === 'clear-key') {
+          if (!window.confirm(`Remove the API key for ${name}? PSRouter will stop calling this provider until a new key is saved.`)) return;
+          body = { clearKey: true };
+        } else {
+          body = { baseURL: row.querySelector('.prov-url').value.trim() };
+          const key = row.querySelector('.prov-key').value.trim();
+          if (key) body.apiKey = key;
+        }
+        button.disabled = true;
+        try {
+          await adminRequest('PUT', '/api/admin/providers/' + encodeURIComponent(name), body);
+          setStatus(providersStatus, (action === 'clear-key' ? 'Removed key for ' : 'Saved ') + name + '.', false);
+          await loadProviders();
+        } catch (err) {
+          if (err.status === 401) return showLogin();
+          setStatus(providersStatus, err.message, true);
+          button.disabled = false;
+        }
+      });
+
+      // --- Browse a provider's model list ---
+      async function loadUpstream() {
+        const name = browseProvider.value;
+        browseLoad.disabled = true;
+        hideStatus(browseStatus);
+        browseList.innerHTML = '<div class="empty">Loading models…</div>';
+        try {
+          const j = await adminRequest('GET', '/api/admin/providers/' + encodeURIComponent(name) + '/models');
+          browseCache = j.models || [];
+          renderBrowse();
+        } catch (err) {
+          if (err.status === 401) return showLogin();
+          browseCache = [];
+          browseList.innerHTML = '';
+          setStatus(browseStatus, err.message, true);
+        } finally {
+          browseLoad.disabled = false;
+        }
+      }
+      let browseCache = [];
+
+      function renderBrowse() {
+        const filter = browseFilter.value.trim().toLowerCase();
+        const matches = sortRows(browseCache.filter((m) => !filter || m.id.toLowerCase().includes(filter)), 'browse');
+        browseRows = matches.slice(0, 300);
+        if (browseRows.length === 0) {
+          browseList.innerHTML = '<div class="empty">No models to show.</div>';
+          return;
+        }
+        const more = matches.length > browseRows.length
+          ? `<p class="muted" style="padding:8px 12px;">Showing the first ${browseRows.length} of ${matches.length}. Use the filter to narrow the list.</p>`
+          : '';
+        browseList.innerHTML = `
+          <table>
+            <thead><tr>${sortTh('browse', 'id', 'Model id')}${sortTh('browse', 'input', 'Provider in/out $/1M')}<th>PSRouter in/out $/1M</th><th></th></tr></thead>
+            <tbody>
+              ${browseRows.map((m, i) => `
+                <tr>
+                  <td class="mono">${escapeHtml(m.id)}</td>
+                  <td>${fmtPrice(m.inputPerMTok)} / ${fmtPrice(m.outputPerMTok)}</td>
+                  <td>${fmtPrice(m.psrouterInputPerMTok)} / ${fmtPrice(m.psrouterOutputPerMTok)}</td>
+                  <td><button type="button" class="btn btn-ghost table-btn" data-action="use" data-index="${i}">Use</button></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          ${more}
+        `;
+      }
+
+      browseFilter.addEventListener('input', renderBrowse);
+      browseLoad.addEventListener('click', loadUpstream);
+
+      browseList.addEventListener('click', (event) => {
+        if (handleSortClick(event, 'browse', renderBrowse)) return;
+        const button = event.target.closest('button[data-action="use"]');
+        if (!button) return;
+        const m = browseRows[Number(button.dataset.index)];
+        if (!m) return;
+        modelProvider.value = browseProvider.value;
+        modelId.value = m.id;
+        modelInput.value = m.inputPerMTok === null ? '' : m.inputPerMTok;
+        modelOutput.value = m.outputPerMTok === null ? '' : m.outputPerMTok;
+        modelId.focus();
+        setStatus(modelsStatus, m.inputPerMTok === null ? 'Enter the prices for this model, then add it.' : 'Check the prices, then add the model.', false);
+        // Mark this model as now being used/selected
+        button.textContent = 'Used';
+      });
+
+      // --- PSRouter model catalog ---
+      async function loadModels() {
+        try {
+          const j = await adminRequest('GET', '/api/admin/models');
+          if (!j.models || j.models.length === 0) {
+            modelsList.innerHTML = '<div class="empty">No models yet. Add one above.</div>';
+            syncModelBulk();
+            return;
+          }
+          modelsList.innerHTML = `
+            <table>
+              <thead>
+                <tr><th style="width:36px;"><input type="checkbox" id="models-select-all" aria-label="Select all models"></th>${sortTh('models', 'provider', 'Provider')}${sortTh('models', 'match', 'Model id')}${sortTh('models', 'input', 'Provider in $/1M')}${sortTh('models', 'output', 'Provider out $/1M')}<th>PSRouter in $/1M</th><th>PSRouter out $/1M</th>${sortTh('models', 'source', 'Source')}<th></th></tr>
+              </thead>
+              <tbody>
+                ${sortRows(j.models, 'models').map((m) => `
+                  <tr>
+                    <td><input type="checkbox" class="model-select" data-provider="${escapeHtml(m.provider)}" data-match="${escapeHtml(m.match)}" aria-label="Select ${escapeHtml(m.match)}"></td>
+                    <td>${escapeHtml(m.provider)}</td>
+                    <td class="mono">${escapeHtml(m.match)}</td>
+                    <td>${fmtPrice(m.inputPerMTok)}</td>
+                    <td>${fmtPrice(m.outputPerMTok)}</td>
+                    <td><strong>${fmtPrice(m.psrouterInputPerMTok)}</strong></td>
+                    <td><strong>${fmtPrice(m.psrouterOutputPerMTok)}</strong></td>
+                    <td>${m.source === 'admin' ? '<span class="badge active">admin</span>' : '<span class="muted">price file</span>'}</td>
+                    <td><button type="button" class="btn btn-danger table-btn" data-action="remove-model" data-provider="${escapeHtml(m.provider)}" data-match="${escapeHtml(m.match)}">Remove</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          `;
+          syncModelBulk();
+        } catch (err) {
+          if (err.status === 401) return showLogin();
+          modelsList.innerHTML = '<div class="status err">Failed to load models.</div>';
+          syncModelBulk();
+        }
+      }
+
+      modelForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const match = modelId.value.trim();
+        if (!match) return setStatus(modelsStatus, 'Enter the model id.', true);
+        if (modelInput.value === '' || modelOutput.value === '') return setStatus(modelsStatus, 'Enter both input and output prices.', true);
+        modelAdd.disabled = true;
+        try {
+          await adminRequest('POST', '/api/admin/models', {
+            provider: modelProvider.value,
+            match,
+            inputPerMTok: Number(modelInput.value),
+            outputPerMTok: Number(modelOutput.value),
+          });
+          setStatus(modelsStatus, 'Added ' + match + '. Customers can now select it.', false);
+          modelId.value = '';
+          modelInput.value = '';
+          modelOutput.value = '';
+          await loadModels();
+        } catch (err) {
+          if (err.status === 401) return showLogin();
+          setStatus(modelsStatus, err.message, true);
+        } finally {
+          modelAdd.disabled = false;
+        }
+      });
+
+      // --- Save / view the PSRouter catalog snapshot ---
+      const catalogSave = document.getElementById('catalog-save');
+      const catalogView = document.getElementById('catalog-view');
+      const catalogModal = document.getElementById('catalog-modal');
+      const catalogViewBody = document.getElementById('catalog-view-body');
+      const catalogSavedAt = document.getElementById('catalog-saved-at');
+
+      catalogSave.addEventListener('click', async () => {
+        catalogSave.disabled = true;
+        try {
+          const j = await adminRequest('POST', '/api/admin/catalog-snapshot');
+          setStatus(modelsStatus, 'Saved catalog with ' + j.count + ' model(s).', false);
+        } catch (err) {
+          if (err.status === 401) return showLogin();
+          setStatus(modelsStatus, err.message, true);
+        } finally {
+          catalogSave.disabled = false;
+        }
+      });
+
+      catalogView.addEventListener('click', async () => {
+        catalogView.disabled = true;
+        try {
+          const j = await adminRequest('GET', '/api/admin/catalog-snapshot');
+          catalogSavedAt.textContent = j.savedAt
+            ? 'Saved ' + new Date(j.savedAt).toLocaleString() + ' · ' + j.models.length + ' model(s)'
+            : 'No catalog has been saved yet. Click Save catalog first.';
+          catalogViewBody.innerHTML = j.models.length === 0 ? '' : `
+            <table>
+              <thead><tr><th>Provider</th><th>Model id</th><th>PSRouter in $/1M</th><th>PSRouter out $/1M</th><th>Source</th></tr></thead>
+              <tbody>
+                ${j.models.map((m) => `
+                  <tr>
+                    <td>${escapeHtml(m.provider)}</td>
+                    <td class="mono">${escapeHtml(m.match)}</td>
+                    <td><strong>${fmtPrice(m.psrouterInputPerMTok)}</strong></td>
+                    <td><strong>${fmtPrice(m.psrouterOutputPerMTok)}</strong></td>
+                    <td>${escapeHtml(m.source || '')}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>`;
+          catalogModal.hidden = false;
+        } catch (err) {
+          if (err.status === 401) return showLogin();
+          setStatus(modelsStatus, err.message, true);
+        } finally {
+          catalogView.disabled = false;
+        }
+      });
+
+      document.getElementById('catalog-close').addEventListener('click', () => { catalogModal.hidden = true; });
+      catalogModal.addEventListener('click', (event) => {
+        if (event.target === catalogModal) catalogModal.hidden = true;
+      });
+
+      // --- Bulk selection for removal ---
+      const modelsRemoveSelected = document.getElementById('models-remove-selected');
+      const modelsSelectedCount = document.getElementById('models-selected-count');
+
+      function selectedModelBoxes() {
+        return Array.from(modelsList.querySelectorAll('input.model-select:checked'));
+      }
+
+      function syncModelBulk() {
+        const boxes = Array.from(modelsList.querySelectorAll('input.model-select'));
+        const checked = boxes.filter((b) => b.checked).length;
+        const selectAll = document.getElementById('models-select-all');
+        if (selectAll) {
+          selectAll.checked = boxes.length > 0 && checked === boxes.length;
+          selectAll.indeterminate = checked > 0 && checked < boxes.length;
+        }
+        modelsSelectedCount.textContent = checked + ' selected';
+        modelsRemoveSelected.disabled = checked === 0;
+      }
+
+      modelsList.addEventListener('change', (event) => {
+        if (event.target.id === 'models-select-all') {
+          const on = event.target.checked;
+          modelsList.querySelectorAll('input.model-select').forEach((b) => { b.checked = on; });
+        }
+        if (event.target.id === 'models-select-all' || event.target.classList.contains('model-select')) {
+          syncModelBulk();
+        }
+      });
+
+      modelsRemoveSelected.addEventListener('click', async () => {
+        const boxes = selectedModelBoxes();
+        if (boxes.length === 0) return;
+        if (!window.confirm(`Remove ${boxes.length} selected model(s) from PSRouter? Customers will no longer be able to select them.`)) return;
+        modelsRemoveSelected.disabled = true;
+        let removed = 0;
+        const failed = [];
+        for (const box of boxes) {
+          try {
+            await adminRequest('DELETE', '/api/admin/models?provider=' + encodeURIComponent(box.dataset.provider) + '&match=' + encodeURIComponent(box.dataset.match));
+            removed++;
+          } catch (err) {
+            if (err.status === 401) return showLogin();
+            failed.push(box.dataset.match);
+          }
+        }
+        await loadModels();
+        if (failed.length) {
+          setStatus(modelsStatus, `Removed ${removed}. Failed to remove: ${failed.join(', ')}.`, true);
+        } else {
+          setStatus(modelsStatus, `Removed ${removed} model(s) from PSRouter.`, false);
+        }
+      });
+
+      modelsList.addEventListener('click', async (event) => {
+        if (handleSortClick(event, 'models', loadModels)) return;
+        const button = event.target.closest('button[data-action="remove-model"]');
+        if (!button) return;
+        const provider = button.dataset.provider;
+        const match = button.dataset.match;
+        if (!window.confirm(`Remove ${match} (${provider}) from PSRouter? Customers will no longer be able to select it.`)) return;
+        button.disabled = true;
+        try {
+          await adminRequest('DELETE', '/api/admin/models?provider=' + encodeURIComponent(provider) + '&match=' + encodeURIComponent(match));
+          setStatus(modelsStatus, 'Removed ' + match + ' from PSRouter.', false);
+          await loadModels();
+        } catch (err) {
+          if (err.status === 401) return showLogin();
+          setStatus(modelsStatus, err.message, true);
+          button.disabled = false;
         }
       });
 

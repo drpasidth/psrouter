@@ -12,6 +12,21 @@ const fs = require('node:fs');
 
 const DEFAULT_MAX_OUTPUT_TOKENS = 1024;
 
+function normalizeEntries(rawModels) {
+  return rawModels.map((e) => {
+    const input = Number(e.inputPerMTok);
+    const output = Number(e.outputPerMTok);
+    if (!e.provider || !Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0) {
+      throw new Error(`Invalid price entry: ${JSON.stringify(e)}`);
+    }
+    return {
+      provider: String(e.provider).toLowerCase(),
+      match: String(e.match || '').toLowerCase(),
+      price: { input, output },
+    };
+  });
+}
+
 function loadPricing({
   file,
   models,
@@ -26,18 +41,7 @@ function loadPricing({
     rawModels = JSON.parse(fs.readFileSync(file, 'utf8')).models || [];
   }
 
-  const entries = rawModels.map((e) => {
-    const input = Number(e.inputPerMTok);
-    const output = Number(e.outputPerMTok);
-    if (!e.provider || !Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0) {
-      throw new Error(`Invalid price entry: ${JSON.stringify(e)}`);
-    }
-    return {
-      provider: String(e.provider).toLowerCase(),
-      match: String(e.match || '').toLowerCase(),
-      price: { input, output },
-    };
-  });
+  let entries = normalizeEntries(rawModels);
 
   const fallback = { input: defaultInputPerMTok, output: defaultOutputPerMTok };
   // Surcharge expressed per single token. Prices are USD per 1M tokens, which is
@@ -94,7 +98,18 @@ function loadPricing({
     });
   }
 
-  return { priceFor, costMicros, estimateMicros, entryCount: entries.length };
+  // Replaces the price list at runtime (used when the admin adds or removes models).
+  function setModels(list) {
+    entries = normalizeEntries(list || []);
+  }
+
+  return {
+    priceFor,
+    costMicros,
+    estimateMicros,
+    setModels,
+    get entryCount() { return entries.length; },
+  };
 }
 
 module.exports = { loadPricing, DEFAULT_MAX_OUTPUT_TOKENS };

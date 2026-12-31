@@ -407,6 +407,8 @@
 
       <!-- Create key modal (hidden by default) -->
       <div id="create-key-modal" class="modal-overlay">
+
+
         <div class="modal">
           <h3>New API Key</h3>
           <p style="color:var(--muted);font-size:0.9rem;margin-bottom:20px;">
@@ -419,6 +421,17 @@
           </div>
           <div class="modal-actions">
             <button id="close-create-key" class="btn btn-ghost" type="button">Done</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- View catalog modal (hidden by default) -->
+      <div id="view-catalog-modal" class="modal-overlay">
+        <div class="modal">
+          <h3>Saved Model Catalog</h3>
+          <div id="catalog-content"><div class="empty">No catalog saved.</div></div>
+          <div class="modal-actions">
+            <button id="close-view-catalog" class="btn btn-ghost" type="button">Close</button>
           </div>
         </div>
       </div>
@@ -436,6 +449,6 @@
     </div>
   </footer>
 
-  <script src="/dashboard.js" defer></script>
+  <script src="/dashboard.js?v=select-fix-3" defer></script>
 </body>
 </html>

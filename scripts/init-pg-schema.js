@@ -72,6 +72,30 @@ CREATE TABLE IF NOT EXISTS admin_settings (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+-- Model catalogs per customer
+CREATE TABLE IF NOT EXISTS model_catalogs (
+  id BIGSERIAL PRIMARY KEY,
+  customer_id BIGINT NOT NULL REFERENCES customers(id),
+  models TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+-- Superuser table
+CREATE TABLE IF NOT EXISTS admin_users (
+  id BIGSERIAL PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  password_salt TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT to_char(NOW(), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+);
+
+
 CREATE TABLE IF NOT EXISTS pending_registrations (
   session_id TEXT PRIMARY KEY,
   data TEXT NOT NULL,

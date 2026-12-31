@@ -37,6 +37,18 @@ const newSalt = () => crypto.randomBytes(16).toString('hex');
 const allowanceFor = (plan) => (PLANS[plan] ? PLANS[plan].monthlyCreditMicros : 0);
 
 function openStore(file) {
+  // Ensure catalog table exists for SQLite fallback
+  // This table stores per‑customer selected models as JSON.
+  // It mirrors the PostgreSQL model_catalogs table.
+  // Only created if it doesn't exist.
+  const catalogTable = `
+    CREATE TABLE IF NOT EXISTS model_catalogs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer_id INTEGER NOT NULL REFERENCES customers(id),
+      models TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );`;
+
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL;');
@@ -121,6 +133,13 @@ function openStore(file) {
     cost_micros INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS usage_log_customer_month ON usage_log (customer_id, month);`);
+
+  // Key/value settings managed from the admin area (AI provider keys, custom model catalog).
+  db.exec(`CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`);
 
   // Databases created before credit billing lack spent_micros.
   const columns = db.prepare('PRAGMA table_info(customers)').all().map((c) => c.name);
@@ -519,6 +538,17 @@ function openStore(file) {
 
     setAdminSettings(markupMode, markupValue) {
       s.setAdminSettings.run(markupMode, markupValue, new Date().toISOString());
+    },
+
+    getAppSetting(key) {
+      const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key);
+      return row ? row.value : null;
+    },
+
+    setAppSetting(key, value) {
+      db.prepare(`INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`)
+        .run(key, value, new Date().toISOString());
     },
 
     close() {

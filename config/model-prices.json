@@ -2,6 +2,30 @@
   "_note": "USD per 1 million tokens. PLACEHOLDER values: check each provider's current price list and update before launch. Matching is by model-name prefix (longest wins). An empty match is the provider default.",
   "models": [
     {
+      "provider": "huggingface",
+      "match": "meta-llama/Llama-3.1-8B-Instruct",
+      "inputPerMTok": 0.18,
+      "outputPerMTok": 0.36
+    },
+    {
+      "provider": "huggingface",
+      "match": "Qwen/Qwen2.5-7B-Instruct",
+      "inputPerMTok": 0.14,
+      "outputPerMTok": 0.28
+    },
+    {
+      "provider": "huggingface",
+      "match": "deepseek-ai/DeepSeek-V3",
+      "inputPerMTok": 0.20,
+      "outputPerMTok": 0.40
+    },
+    {
+      "provider": "huggingface",
+      "match": "",
+      "inputPerMTok": 0,
+      "outputPerMTok": 0
+    },
+    {
       "provider": "openrouter",
       "match": "moonshotai/kimi-k3.2-flash",
       "inputPerMTok": 0.3,
