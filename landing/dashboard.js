@@ -23,10 +23,12 @@
     apiKeysList: document.getElementById('api-keys-list'),
     createKeyBtn: document.getElementById('create-key-btn'),
     createKeyModal: document.getElementById('create-key-modal'),
+    viewCatalogModal: document.getElementById('view-catalog-modal'),
     newKeyBox: document.getElementById('new-key-box'),
     newKeyText: document.getElementById('new-key-text'),
     copyNewKeyBtn: document.getElementById('copy-new-key'),
     closeCreateKeyBtn: document.getElementById('close-create-key'),
+    closeViewCatalogBtn: document.getElementById('close-view-catalog'),
     logoutBtn: document.getElementById('logout-btn'),
   };
 
@@ -83,21 +85,22 @@ let modelQuery = '';
   function detailFor(key, d) {
     const a = d.account || {};
     const keyPrefix = d.apiKeyPrefix ? d.apiKeyPrefix + '…' : null;
-    const allowance = Number(d.monthlyCreditUsd) || 0;
-    const used = allowance > 0 ? Math.min(100, Math.round((d.spentUsd / allowance) * 100)) : 0;
+    const totalAllowance = Number(d.monthlyCreditUsd) + Number(d.purchasedCreditUsd || 0);
+    const used = totalAllowance > 0 ? Math.min(100, Math.round((d.spentUsd / totalAllowance) * 100)) : 0;
 
     switch (key) {
         case 'models':
           return {
             title: 'Models & Pricing',
             html: (() => {
-              if (!modelsData || modelsData.length === 0) return '<div class="empty">No model data available.</div>';
+              const catalogButtons = '';
+              if (!modelsData || modelsData.length === 0) return '<div class="empty">No model data available.</div>' + catalogButtons;
               const price = (v) => (Number.isFinite(Number(v)) ? String(Number(Number(v).toFixed(4))) : esc(dash(v)));
               const cols = [
                 { key: 'provider', label: 'Provider', num: false },
                 { key: 'match', label: 'Model', num: false },
-                { key: 'inputPerMTok', label: 'Input $/MTok', num: true },
-                { key: 'outputPerMTok', label: 'Output $/MTok', num: true },
+                { key: 'inputPerMTok', label: 'PSRouter input $/1M', num: true },
+                { key: 'outputPerMTok', label: 'PSRouter output $/1M', num: true },
               ];
               const q = modelQuery.trim().toLowerCase();
               const matches = (m) => !q
@@ -118,7 +121,7 @@ let modelQuery = '';
                 return `<th data-sort="${c.key}" style="cursor:pointer;user-select:none;">${c.label}${arrow}</th>`;
               }).join('');
               const selected = (dashboardData && dashboardData.selectedModels) || [];
-              const isSelected = (m) => selected.some((s) => s.provider === m.provider && s.model === m.match);
+              const isSelected = (m) => selected.some((s) => String(s.provider).toLowerCase() === String(m.provider).toLowerCase() && s.model === m.match);
               const rows = sorted.length === 0
                 ? `<tr><td colspan="5" class="empty">No models match "${esc(modelQuery)}".</td></tr>`
                 : sorted.map((m) => {
@@ -133,7 +136,7 @@ let modelQuery = '';
                 : 'No models are enabled for your API key yet. Click Select on the models you want to allow.';
               const search = `<input id="model-search" type="search" placeholder="Search model or provider..." value="${esc(modelQuery)}" style="width:100%;max-width:360px;padding:10px 14px;margin-bottom:12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:0.95rem;">`;
               const count = `<div style="color:var(--muted);font-size:0.85rem;margin-bottom:8px;">Showing ${sorted.length} of ${modelsData.length} models</div>`;
-              return search + count + `<table><thead><tr>${head}<th>Select</th></tr></thead><tbody>${rows}</tbody></table>` + note(selNote);
+              return search + count + `<table><thead><tr>${head}<th>Select</th></tr></thead><tbody>${rows}</tbody></table>` + catalogButtons;
             })(),
           };
         default:
@@ -237,18 +240,55 @@ let modelQuery = '';
     if (!view) return;
     title.textContent = view.title;
     body.innerHTML = view.html;
+    // Attach Save Catalog button handler if present
+    if (activeKey === 'models') {
+      const saveBtn = document.getElementById('save-catalog-btn');
+      if (saveBtn) {
+        saveBtn.addEventListener('click', async () => {
+          try {
+            const models = (dashboardData && dashboardData.selectedModels) || [];
+            await fetchJSON('/api/dashboard/catalog', { method: 'POST', body: { models } });
+            alert('Catalog saved successfully.');
+          } catch (e) {
+            alert('Error saving catalog: ' + e.message);
+          }
+        });
+      }
+      // Attach View Catalog button handler
+      const viewBtn = document.getElementById('view-catalog-btn');
+      if (viewBtn) {
+        viewBtn.addEventListener('click', async () => {
+          try {
+            const data = await fetchJSON('/api/dashboard/catalog');
+            const models = data && data.models ? data.models : [];
+            const content = document.getElementById('catalog-content');
+            if (content) {
+              if (models.length === 0) {
+                content.innerHTML = '<div class="empty">No catalog saved.</div>';
+              } else {
+                const rows = models.map(m => `<tr><td>${m.provider}</td><td>${m.model}</td></tr>`).join('');
+                content.innerHTML = `<table><thead><tr><th>Provider</th><th>Model</th></tr></thead><tbody>${rows}</tbody></table>`;
+              }
+              document.getElementById('view-catalog-modal').classList.add('open');
+            }
+          } catch (e) {
+            alert('Error loading catalog: ' + e.message);
+          }
+        });
+      }
+    }
   }
 
   async function loadDashboard() {
     // Load dashboard and model list in parallel so one slow call does not block the page.
-    // /api/models returns { models: { _note, models: [...] } }
+    // /api/models returns { models: [...] }
     const [data, modelResp] = await Promise.all([
       fetchJSON('/api/dashboard'),
       fetchJSON('/api/models').catch(() => null),
     ]);
     if (!data) return;
     dashboardData = data;
-    const list = modelResp && modelResp.models && modelResp.models.models;
+    const list = modelResp && Array.isArray(modelResp.models) ? modelResp.models : null;
     modelsData = Array.isArray(list) ? list : [];
 
     els.accountEmail.textContent = data.email;
@@ -343,6 +383,16 @@ let modelQuery = '';
     if (e.target === els.createKeyModal) {
       els.createKeyModal.classList.remove('open');
       els.newKeyBox.hidden = true;
+    }
+  });
+
+  // View catalog modal close handlers
+  els.closeViewCatalogBtn.addEventListener('click', () => {
+    els.viewCatalogModal.classList.remove('open');
+  });
+  els.viewCatalogModal.addEventListener('click', (e) => {
+    if (e.target === els.viewCatalogModal) {
+      els.viewCatalogModal.classList.remove('open');
     }
   });
 
@@ -441,10 +491,13 @@ let modelQuery = '';
     if (!btn || !dashboardData) return;
     const provider = btn.dataset.selectProvider;
     const model = btn.dataset.selectModel;
-    const current = dashboardData.selectedModels || [];
-    const isSel = current.some((s) => s.provider === provider && s.model === model);
+    // Drop selections the admin has since hidden from the catalog; the server rejects the whole list if any entry is unknown.
+    const inCatalog = (s) => !modelsData.length || modelsData.some((m) => String(m.provider).toLowerCase() === String(s.provider).toLowerCase() && m.match === s.model);
+    const current = (dashboardData.selectedModels || []).filter(inCatalog);
+    const sameModel = (s) => String(s.provider).toLowerCase() === provider.toLowerCase() && s.model === model;
+    const isSel = current.some(sameModel);
     const next = isSel
-      ? current.filter((s) => !(s.provider === provider && s.model === model))
+      ? current.filter((s) => !sameModel(s))
       : current.concat([{ provider, model }]);
     btn.disabled = true;
     try {
